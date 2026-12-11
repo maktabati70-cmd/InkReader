@@ -10,6 +10,17 @@ if (!Object.groupBy) Object.groupBy = (it, f) => { const o = Object.create(null)
 if (!Map.groupBy) Map.groupBy = (it, f) => { const m = new Map(); let i = 0; for (const x of it) { const k = f(x, i++); m.has(k) ? m.get(k).push(x) : m.set(k, [x]) } return m }
 if (!Promise.withResolvers) Promise.withResolvers = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b }); return { promise, resolve, reject } }
 if (!Array.prototype.findLast) Array.prototype.findLast = function (f) { for (let i = this.length - 1; i >= 0; i--) if (f(this[i], i, this)) return this[i] }
+if (!Array.prototype.findLastIndex) Array.prototype.findLastIndex = function (f) { for (let i = this.length - 1; i >= 0; i--) if (f(this[i], i, this)) return i; return -1 }
+for (const C of [Array, String, Int8Array, Uint8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array])
+    if (!C.prototype.at) Object.defineProperty(C.prototype, 'at', { configurable: true, writable: true, value: function (n) { n = Math.trunc(n) || 0; if (n < 0) n += this.length; return n < 0 || n >= this.length ? undefined : this[n] } })
+if (!String.prototype.replaceAll) String.prototype.replaceAll = function (a, b) { return a instanceof RegExp ? this.replace(a.global ? a : new RegExp(a.source, a.flags + 'g'), b) : this.split(a).join(typeof b === 'function' ? b(a) : b) }
+if (!Object.hasOwn) Object.hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k)
+for (const C of [Element, Document, DocumentFragment])
+    if (!C.prototype.replaceChildren) C.prototype.replaceChildren = function (...n) { while (this.lastChild) this.removeChild(this.lastChild); this.append(...n) }
+// errors are kept so a stuck book can say why
+window.__errors = []
+addEventListener('error', e => __errors.push(String(e.message || e.error)))
+addEventListener('unhandledrejection', e => __errors.push(String(e.reason?.message || e.reason)))
 </script>
 <style>
 @font-face { font-family: 'Amiri'; src: url(fonts/Amiri-Regular.ttf); font-weight: 400 }

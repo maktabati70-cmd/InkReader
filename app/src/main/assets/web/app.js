@@ -4,7 +4,7 @@ import { Overlayer } from './foliate/overlayer.js'
 const $ = s => document.querySelector(s)
 const A = window.Android || null          // native bridge (absent in a desktop browser)
 const ROOT = new URL('./', location.href).href
-const VERSION = '1.1.0'
+const VERSION = '1.1.1'
 
 // ---------- storage ----------
 const LS = {
@@ -123,6 +123,7 @@ async function txtToFB2(file) {
 
 async function bookFromRecord(b) {
     let file = await loadFile(b)
+    if (typeof stage === 'string' && b === cur0) stage = `تحليل ملف ${b.fmt} (${fmtSize(file.size)})`
     if (b.fmt === 'TXT') file = await txtToFB2(file)
     try { return await makeBook(file) }
     catch (e) {
@@ -540,15 +541,44 @@ function restoreBackup(text) {
 let view = null, cur = null, isFXL = false, rtl = false, lastLoc = null
 let turns = 0, swipeAt = 0, tapGuard = 0, selCtx = null, clockT = null, sliding = false, lastTurn = 0
 
+// if opening hangs, say where it stopped instead of leaving the spinner forever
+let openSeq = 0, stage = '', cur0 = null
+const chromeVer = () => +((navigator.userAgent.match(/Chrome\/(\d+)/) || [])[1] || 0)
+function watchOpen(seq, b) {
+    setTimeout(() => {
+        if (seq !== openSeq || $('#busy').classList.contains('hidden')) return
+        busy(false); closeView()
+        $('#reader').classList.add('hidden'); $('#library').classList.remove('hidden')
+        const v = chromeVer()
+        const err = window.__errors?.slice(-3).join(' | ') || ''
+        b.err = `توقف عند: ${stage}${err ? '، ' + err : ''}`.slice(0, 300); saveBooks()
+        modal(`<h3>لم يكتمل فتح الكتاب</h3><p>توقف الفتح عند مرحلة: <b>${esc(stage)}</b>.</p>
+            ${err ? `<p class="mut" style="font-size:14px"><bdi dir="ltr">${esc(err)}</bdi></p>` : ''}
+            <p class="mut" style="font-size:14px">إصدار WebView في الجهاز: ${v || 'غير معروف'}${v && v < 110 ? '. هذا الإصدار قديم: حدّث Android System WebView أو Chrome من المتجر ثم جرّب مرة أخرى.' : ''}</p>
+            <div class="acts"><button class="solid" data-a="x">حسنا</button><button data-a="wa">أرسل الخطأ للمطور</button></div>`, box => {
+            box.onclick = e => {
+                const a = e.target.closest('[data-a]')?.dataset.a
+                if (a === 'x') closeModal()
+                if (a === 'wa') openUrl('https://wa.me/963968744241?text=' + encodeURIComponent(`قارئ الحبر ${VERSION}، WebView ${v}، ${b.fmt}: ${b.err}`))
+            }
+        })
+    }, 30000)
+}
+
 async function openBook(b) {
     if (!b) return
+    const seq = ++openSeq
+    window.__errors.length = 0
     busy(true, 'جار فتح الكتاب', b.title)
+    watchOpen(seq, b)
     clearInterval(clockT)
     let book
     try {
+        stage = 'قراءة الملف من التاب'
+        cur0 = b
         book = await bookFromRecord(b)
     } catch (e) {
-        busy(false)
+        busy(false); openSeq++
         b.err = String(e?.message || e).slice(0, 200); saveBooks()
         modal(`<h3>تعذر فتح الكتاب</h3><p>${esc(b.err)}</p><div class="acts"><button onclick="document.getElementById('modal').classList.add('hidden')">حسنا</button></div>`)
         return
@@ -568,18 +598,25 @@ async function openBook(b) {
         book.dir = b.dir || guess
         rtl = book.dir === 'rtl'
     }
+    // the reader is shown (under the busy cover) before layout, so the page has a real size to paginate into
+    $('#library').classList.add('hidden'); $('#reader').classList.remove('hidden')
     view = document.createElement('foliate-view')
     $('#view-wrap').append(view)
     try {
+        stage = 'تجهيز محرك العرض'
         await view.open(book)
         bindView()
         applyRenderer()
+        stage = 'عرض الصفحة'
         await view.init({ lastLocation: b.loc || null, showTextStart: !b.loc })
     } catch (e) {
-        closeView(); busy(false)
+        closeView(); busy(false); openSeq++
+        $('#reader').classList.add('hidden'); $('#library').classList.remove('hidden')
         modal(`<h3>تعذر عرض الكتاب</h3><p>${esc(e?.message || e)}</p><div class="acts"><button onclick="document.getElementById('modal').classList.add('hidden')">حسنا</button></div>`)
         return
     }
+    if (seq !== openSeq) return
+    stage = 'تم'
     b.opened = Date.now(); b.err = undefined; saveBooks()
     $('#library').classList.add('hidden'); $('#reader').classList.remove('hidden')
     $('#r-title').textContent = b.title

@@ -152,14 +152,23 @@ public class MainActivity extends Activity {
                     for (File r : storageRoots()) if (f.getPath().startsWith(r.getCanonicalPath() + "/")) ok = true;
                 if (!ok) return status(403);
                 if (!f.isFile()) return status(404);
-                return new WebResourceResponse("application/octet-stream", null, new FileInputStream(f));
+                return ok(new FileInputStream(f), f.length());
             } else if (!"content".equals(uri.getScheme())) return status(403);
             InputStream in = getContentResolver().openInputStream(uri);
             if (in == null) return status(404);
-            return new WebResourceResponse("application/octet-stream", null, in);
+            return ok(in, -1);
         } catch (Exception e) {
             return status(404);
         }
+    }
+
+    // explicit 200 with headers: some WebView versions stall a fetch() on a bare intercepted stream
+    private static WebResourceResponse ok(InputStream in, long length) {
+        java.util.Map<String, String> h = new java.util.HashMap<>();
+        h.put("Cache-Control", "no-store");
+        h.put("Access-Control-Allow-Origin", "https://" + HOST);
+        if (length >= 0) h.put("Content-Length", String.valueOf(length));
+        return new WebResourceResponse("application/octet-stream", null, 200, "OK", h, in);
     }
 
     private static WebResourceResponse status(int code) {
