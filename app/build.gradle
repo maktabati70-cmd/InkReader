@@ -1,0 +1,42 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.alshami.inkreader'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.alshami.inkreader'
+        minSdk 26
+        targetSdk 34
+        versionCode 2
+        versionName '1.1.0'
+    }
+
+    signingConfigs {
+        release {
+            // optional secrets (KS_FILE/KS_PASS) override the bundled key; see README
+            storeFile file(System.getenv('KS_FILE') ?: "${rootDir}/keystore/inkreader.jks")
+            storePassword System.getenv('KS_PASS') ?: 'inkreader'
+            keyAlias System.getenv('KS_ALIAS') ?: 'inkreader'
+            keyPassword System.getenv('KS_PASS') ?: 'inkreader'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.14.0'
+}

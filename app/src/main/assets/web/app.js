@@ -1,0 +1,1153 @@
+import { makeBook } from './foliate/view.js'
+import { Overlayer } from './foliate/overlayer.js'
+
+const $ = s => document.querySelector(s)
+const A = window.Android || null          // native bridge (absent in a desktop browser)
+const ROOT = new URL('./', location.href).href
+const VERSION = '1.1.0'
+
+// ---------- storage ----------
+const LS = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d } catch { return d } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)) } catch { toast('تعذر الحفظ: مساحة التخزين ممتلئة') } },
+}
+const DEFAULTS = { theme: 'paper', font: 'book', size: 110, lh: 1.7, gap: 'm', justify: true, bold: 0, cols: 'two',
+    grain: 1, flash: 0, contrast: 1.15, gray: true, fit: 'fit-page', vol: true, autoScan: true, openLast: false, light: null, rotLock: false }
+const S = { ...DEFAULTS, ...LS.get('settings', {}) }
+let books = LS.get('books', [])
+let folders = LS.get('folders', [])
+const saveSettings = () => LS.set('settings', S)
+const saveBooks = () => { LS.set('books', books); if (typeof day !== 'undefined') LS.set('day', day) }
+let saveT
+const saveSoon = () => { clearTimeout(saveT); saveT = setTimeout(saveBooks, 800) }
+
+const THEMES = {
+    paper:    { bg: '#e9e7e0', fg: '#1c1b19', mut: '#5d5a53', hl: '#3c3a34', sel: 'rgba(60,58,52,.3)', name: 'ورق الحبر' },
+    charcoal: { bg: '#252420', fg: '#d2cdc2', mut: '#8f8a80', hl: '#e6e0d2', sel: 'rgba(220,214,200,.3)', name: 'حبر فحمي' },
+    black:    { bg: '#000000', fg: '#bdbdbd', mut: '#7a7a7a', hl: '#d6d6d6', sel: 'rgba(200,200,200,.3)', name: 'أسود' },
+}
+
+// ---------- covers (IndexedDB) ----------
+const idb = new Promise((res, rej) => {
+    const r = indexedDB.open('ink', 1)
+    r.onupgradeneeded = () => r.result.createObjectStore('covers')
+    r.onsuccess = () => res(r.result)
+    r.onerror = () => rej(r.error)
+})
+const store = async mode => (await idb).transaction('covers', mode).objectStore('covers')
+const coverGet = async id => { try { const s = await store('readonly'); return await new Promise(r => { const q = s.get(id); q.onsuccess = () => r(q.result); q.onerror = () => r(null) }) } catch { return null } }
+const coverPut = async (id, v) => { try { (await store('readwrite')).put(v, id) } catch {} }
+const coverDel = async id => { try { (await store('readwrite')).delete(id) } catch {} }
+
+// ---------- helpers ----------
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+const hid = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = (Math.imul(h, 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36) + s.length.toString(36) }
+const b64u = s => btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+const isAr = s => /[؀-ۿ]/.test(s || '')
+const EXT = { pdf: 'PDF', epub: 'EPUB', mobi: 'MOBI', prc: 'MOBI', azw: 'AZW', azw3: 'AZW3', fb2: 'FB2', fbz: 'FBZ', cbz: 'CBZ', txt: 'TXT' }
+const fmtOf = n => { n = n.toLowerCase(); if (n.endsWith('.fb2.zip')) return 'FBZ'; return EXT[(n.match(/\.([a-z0-9]+)$/) || [])[1]] || '' }
+const countAr = (n, one, two, few, many) => n === 1 ? one : n === 2 ? two : n <= 10 ? `${n} ${few}` : `${n} ${many}`
+const booksWord = n => countAr(n, 'كتاب واحد', 'كتابان', 'كتب', 'كتابا')
+const langStr = x => !x ? '' : typeof x === 'string' ? x : Object.values(x)[0] || ''
+const authorStr = a => Array.isArray(a) ? a.map(authorStr).filter(Boolean).join('، ') : typeof a === 'string' ? a : langStr(a?.name)
+const norm = s => s.normalize('NFKC').replace(/[ً-ٰٟـ]/g, '').replace(/[إأآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').toLowerCase()
+const fmtSize = n => n > 1e6 ? (n / 1e6).toFixed(1) + ' م.ب' : Math.max(1, Math.round(n / 1e3)) + ' ك.ب'
+
+let toastT
+function toast(msg, ms = 2600) {
+    const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden')
+    clearTimeout(toastT); toastT = setTimeout(() => t.classList.add('hidden'), ms)
+}
+function busy(on, text = '', sub = '') {
+    $('#busy').classList.toggle('hidden', !on)
+    $('#busy-text').textContent = text; $('#busy-sub').textContent = sub
+}
+function modal(html, onBind) {
+    $('#modal-box').innerHTML = html
+    $('#modal').classList.remove('hidden')
+    onBind?.($('#modal-box'))
+}
+const closeModal = () => $('#modal').classList.add('hidden')
+$('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal() })
+const openUrl = u => A ? A.openUrl(u) : window.open(u, '_blank')
+const copyText = t => { if (A) A.copy(t); else navigator.clipboard?.writeText(t); toast('نُسخ النص') }
+
+// ---------- theme / chrome ----------
+function applyTheme() {
+    document.documentElement.dataset.theme = S.theme
+    const op = [0, .10, .18, .28][S.grain] * (S.theme === 'paper' ? 1 : .55)
+    $('#grain').style.opacity = op
+    A?.setBg(THEMES[S.theme].bg)
+}
+
+// ---------- files ----------
+const memFiles = new Map() // browser fallback only
+async function loadFile(b) {
+    if (memFiles.has(b.id)) return memFiles.get(b.id)
+    if (!A) throw new Error('الملف غير متاح في هذه الجلسة، أضفه من جديد')
+    const res = await fetch(`/book/${b64u(b.uri)}`)
+    if (res.status === 404) throw new Error('الملف غير موجود: ربما نُقل أو حُذف من التاب، أو سُحبت صلاحية الوصول إليه')
+    if (!res.ok) throw new Error('تعذر قراءة الملف (' + res.status + ')')
+    const blob = await res.blob()
+    if (!blob.size) throw new Error('الملف فارغ')
+    return new File([blob], b.name)
+}
+
+async function txtToFB2(file) {
+    const buf = await file.arrayBuffer()
+    let text
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf) }
+    catch { text = new TextDecoder('windows-1256').decode(buf) }
+    text = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n')
+    const blocks = (/\n[ \t]*\n/.test(text) ? text.split(/\n[ \t]*\n+/) : text.split('\n'))
+        .map(s => s.trim().replace(/\s*\n\s*/g, ' ')).filter(Boolean)
+    if (!blocks.length) throw new Error('الملف النصي فارغ')
+    const head = /^(الفصل|الباب|المبحث|المقدمة|مقدمة|الخاتمة|خاتمة|الجزء|القسم|chapter|part)(\s|$|[:：.\-])/i
+    const sections = []
+    let cur = null
+    for (const b of blocks) {
+        const isHead = head.test(b) && b.length < 90
+        if (isHead || !cur || cur.ps.length >= 150) {
+            cur = { title: isHead ? b : null, ps: [] }
+            sections.push(cur)
+            if (isHead) continue
+        }
+        cur.ps.push(b)
+    }
+    const x = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const title = file.name.replace(/\.txt$/i, '')
+    const body = sections.map(s => `<section>${s.title ? `<title><p>${x(s.title)}</p></title>` : ''}${s.ps.map(p => `<p>${x(p)}</p>`).join('')}</section>`).join('')
+    const xml = `<?xml version="1.0" encoding="utf-8"?><FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description><title-info><book-title>${x(title)}</book-title><lang>${isAr(text.slice(0, 4000)) ? 'ar' : 'en'}</lang></title-info></description><body>${body}</body></FictionBook>`
+    return new File([xml], title + '.fb2', { type: 'application/x-fictionbook+xml' })
+}
+
+async function bookFromRecord(b) {
+    let file = await loadFile(b)
+    if (b.fmt === 'TXT') file = await txtToFB2(file)
+    try { return await makeBook(file) }
+    catch (e) {
+        if (/^(MOBI|AZW|AZW3)$/.test(b.fmt)) throw new Error('تعذر فتح الملف. إن كان من متجر أمازون فهو غالبا محمي بنظام DRM ولا يفتح إلا في تطبيق Kindle.')
+        throw e
+    }
+}
+
+async function thumb(blob) {
+    try {
+        const bmp = await createImageBitmap(blob)
+        const w = 260, h = Math.round(bmp.height * w / bmp.width)
+        const c = document.createElement('canvas'); c.width = w; c.height = Math.min(h, 520)
+        c.getContext('2d').drawImage(bmp, 0, 0, w, h)
+        return c.toDataURL('image/jpeg', .72)
+    } catch { return null }
+}
+
+// ---------- library ----------
+let shelves = LS.get('shelves', [])           // [{id, name}]
+let hiddenIds = LS.get('hidden', [])          // books the user removed; scans won't bring them back
+const today = () => new Date().toISOString().slice(0, 10)
+let day = LS.get('day', { d: today(), ms: 0 })
+const saveShelves = () => LS.set('shelves', shelves)
+const lib = { tab: 'all', view: LS.get('view', 'grid'), q: '' }
+const fmtMin = ms => { const m = Math.round(ms / 60000); return m < 60 ? `${m} د` : `${Math.floor(m / 60)} س ${m % 60} د` }
+const fmtDate = t => t ? new Date(t).toLocaleDateString('ar-SY-u-nu-latn', { day: 'numeric', month: 'long', year: 'numeric' }) : '—'
+const pct = b => Math.round((b.frac || 0) * 100)
+const isDone = b => b.finished || (b.frac || 0) >= .985
+const isReading = b => !isDone(b) && b.opened && (b.frac || 0) > 0
+
+function addFiles(list, { quiet } = {}) {
+    let n = 0
+    for (const f of list) {
+        const fmt = fmtOf(f.name || '')
+        if (!fmt) continue
+        const id = hid(f.uri)
+        const old = books.find(b => b.id === id || (b.name === f.name && b.size === f.size))
+        if (old) { if (old.missing && old.uri === f.uri) old.missing = false; continue }
+        if (hiddenIds.includes(id)) continue
+        books.push({ id, uri: f.uri, name: f.name, size: f.size || 0, path: f.path || '', fmt,
+            title: f.name.replace(/\.[^.]+$/, '').replace(/\.fb2$/i, '').replace(/[_]+/g, ' '),
+            author: '', added: Date.now() + n, opened: 0, frac: 0, meta: 0, marks: [], notes: [], shelves: [] })
+        n++
+    }
+    saveBooks(); renderLib()
+    if (!quiet || n) toast(n ? `أضيف ${booksWord(n)}` : 'لا كتب جديدة: الملفات موجودة أو بصيغة غير مدعومة')
+    metaQueue()
+    return n
+}
+
+let metaRunning = false
+async function metaQueue() {
+    if (metaRunning) return
+    metaRunning = true
+    try {
+        for (const b of books) {
+            if (b.meta || b.missing || view) continue
+            try {
+                if (b.size > 150e6 || b.fmt === 'TXT') { b.meta = 1; continue }
+                const book = await bookFromRecord(b)
+                const md = book.metadata || {}
+                const t = langStr(md.title).trim()
+                if (t && !(b.fmt === 'PDF' && /^(microsoft|untitled|document|بلا عنوان)|\.(docx?|pdf)$/i.test(t)) && b.fmt !== 'CBZ') b.title = t
+                b.author = authorStr(md.author)
+                const blob = await book.getCover?.()
+                if (blob) { const url = await thumb(blob); if (url) await coverPut(b.id, url) }
+                book.destroy?.()
+                b.meta = 1
+            } catch (e) { b.meta = -1; b.err = String(e?.message || e).slice(0, 200) }
+            saveBooks()
+            if (!view) updateCard(b)
+            await new Promise(r => setTimeout(r, 40))
+        }
+        if (!view) renderLib()
+    } finally { metaRunning = false }
+}
+
+const coverHTML = b => `<div class="cover-ph" data-cover="${b.id}"><span>${b.fmt}</span><b>${esc(b.title)}</b><span>${esc(b.author || '')}</span></div>`
+function fillCovers(root) {
+    for (const el of root.querySelectorAll('[data-cover]'))
+        coverGet(el.dataset.cover).then(url => {
+            if (!url || !el.isConnected) return
+            const img = new Image(); img.src = url; img.alt = ''; img.className = 'cover'
+            el.replaceWith(img)
+        })
+}
+
+function cardHTML(b) {
+    const tag = b.missing ? '<span class="tag ghost">مفقود</span>' : isDone(b) ? '<span class="tag ghost">أنهيته</span>' : !b.opened ? '<span class="tag">جديد</span>' : ''
+    const sub = b.missing ? 'الملف غير موجود' : b.meta === -1 ? 'تعذرت قراءته' : isDone(b) ? 'مقروء' : b.opened ? `${pct(b)}%` : b.fmt
+    return `<div class="book ${b.missing ? 'missing' : ''}" data-id="${b.id}">
+        <div style="position:relative">${tag}${b.pinned ? '<span class="pin"><svg class="i"><use href="#i-pin"/></svg></span>' : ''}${coverHTML(b)}</div>
+        <div><div class="t">${esc(b.title)}</div>${b.author ? `<div class="a ell">${esc(b.author)}</div>` : ''}
+        ${b.opened && !isDone(b) && lib.view === 'grid' ? `<div class="prog"><i style="width:${pct(b)}%"></i></div>` : ''}
+        ${lib.view === 'grid' ? `<div class="meta"><span>${sub}</span><button class="flat more" data-more="${b.id}" aria-label="خيارات الكتاب"><svg class="i"><use href="#i-more"/></svg></button></div>` : ''}</div>
+        ${lib.view === 'list' ? `<div class="row"><div class="lm">${sub}<br>${b.opened ? fmtDate(b.opened) : fmtSize(b.size)}</div><button class="flat more" data-more="${b.id}" aria-label="خيارات الكتاب"><svg class="i"><use href="#i-more"/></svg></button></div>` : ''}
+    </div>`
+}
+function updateCard(b) {
+    const el = $('#grid').querySelector(`.book[data-id="${b.id}"]`)
+    if (!el) return
+    el.insertAdjacentHTML('afterend', cardHTML(b))
+    const nu = el.nextElementSibling
+    el.remove(); fillCovers(nu)
+}
+
+const TABS = [
+    ['all', 'الكل', () => true],
+    ['reading', 'أقرؤها الآن', isReading],
+    ['new', 'لم أبدأها', b => !b.opened],
+    ['done', 'أنهيتها', isDone],
+    ['pinned', 'المثبتة', b => b.pinned],
+]
+function tabFilter(tab) {
+    const t = TABS.find(x => x[0] === tab)
+    if (t) return t[2]
+    return b => b.shelves?.includes(tab)
+}
+
+function renderToday() {
+    if (day.d !== today()) day = { d: today(), ms: 0 }
+    const total = books.length
+    $('#today').textContent = total ? `${booksWord(total)} في المكتبة${day.ms > 60000 ? `، قرأت اليوم ${fmtMin(day.ms)}` : ''}` : ''
+}
+
+function renderHero() {
+    const last = books.filter(b => b.opened && !b.missing && !isDone(b)).sort((a, b) => b.opened - a.opened)[0]
+        || books.filter(b => b.opened && !b.missing).sort((a, b) => b.opened - a.opened)[0]
+    const hero = $('#hero')
+    if (!last || lib.q) return hero.classList.add('hidden')
+    hero.classList.remove('hidden')
+    const where = last.page ? `صفحة ${last.page} من ${last.total}` : `${pct(last)}% من الكتاب`
+    hero.innerHTML = `<div class="stack">${coverHTML(last)}</div>
+        <div style="min-width:0">
+            <div class="h-title">${esc(last.title)}</div>
+            ${last.author ? `<div class="h-author">${esc(last.author)}</div>` : ''}
+            ${last.stop ? `<div class="h-where">توقفت عند</div><blockquote>${esc(last.stop)}</blockquote>` : '<div style="height:22px"></div>'}
+            <div class="ruler"><i style="width:${pct(last)}%"></i></div>
+            <div class="h-meta"><button class="solid" data-hero="go"><svg class="i"><use href="#i-play"/></svg>تابع القراءة</button>
+                <span>${where}</span><span>${last.chap ? esc(last.chap) : ''}</span><span>${last.time > 60000 ? `وقت القراءة ${fmtMin(last.time)}` : ''}</span></div>
+        </div>`
+    hero.onclick = e => e.target.closest('[data-more]') ? null : openBook(last)
+    fillCovers(hero)
+}
+
+function renderShelf() {
+    const pinned = books.filter(b => b.pinned && !b.missing).sort((a, b) => (b.pinnedAt || 0) - (a.pinnedAt || 0))
+    $('#shelf').classList.toggle('hidden', !pinned.length || !!lib.q)
+    $('#shelf-count').textContent = pinned.length ? booksWord(pinned.length) : ''
+    const row = $('#shelf-row')
+    row.innerHTML = pinned.map(b => `<div class="spine" data-id="${b.id}" title="${esc(b.title)}">${coverHTML(b)}</div>`).join('')
+    row.onclick = e => { const s = e.target.closest('.spine'); if (s) openBook(books.find(b => b.id === s.dataset.id)) }
+    fillCovers(row)
+}
+
+function renderTabs() {
+    const live = books.filter(b => !b.missing || lib.tab === 'all')
+    const all = [...TABS.map(([id, name, f]) => [id, name, live.filter(f).length]), ...shelves.map(s => [s.id, s.name, books.filter(b => b.shelves?.includes(s.id)).length])]
+    if (!all.some(t => t[0] === lib.tab)) lib.tab = 'all'
+    $('#tabs').innerHTML = all.filter(([id, , n]) => n || id === 'all' || id === lib.tab || shelves.some(s => s.id === id))
+        .map(([id, name, n]) => `<button data-tab="${id}" class="${lib.tab === id ? 'on' : ''}">${esc(name)}<sup>${n}</sup></button>`).join('')
+        + `<button class="add" data-tab="+"><svg class="i" style="width:18px"><use href="#i-plus"/></svg>رف جديد</button>`
+    const sh = shelves.find(s => s.id === lib.tab)
+    $('#shelf-manage').classList.toggle('hidden', !sh)
+    if (sh) $('#shelf-manage').innerHTML = `<span class="mut">رف من رفوفك. أضف إليه الكتب من قائمة أي كتاب.</span>
+        <button class="flat" data-sm="rename" style="min-height:36px">إعادة تسمية</button><button class="flat" data-sm="del" style="min-height:36px">حذف الرف</button>`
+}
+
+function renderLib() {
+    renderToday(); renderTabs()
+    const q = norm(lib.q.trim())
+    const f = tabFilter(lib.tab)
+    const list = books.filter(b => f(b) && (!q || norm(`${b.title} ${b.author} ${b.name}`).includes(q)))
+    const by = {
+        recent: (a, b) => (b.opened || 0) - (a.opened || 0) || b.added - a.added,
+        added: (a, b) => b.added - a.added,
+        title: (a, b) => a.title.localeCompare(b.title, 'ar'),
+        author: (a, b) => (a.author || 'ي').localeCompare(b.author || 'ي', 'ar') || a.title.localeCompare(b.title, 'ar'),
+        progress: (a, b) => (b.frac || 0) - (a.frac || 0),
+        size: (a, b) => b.size - a.size,
+    }[$('#lib-sort').value]
+    list.sort(by)
+    renderHero(); renderShelf()
+    const grid = $('#grid')
+    grid.className = lib.view
+    grid.innerHTML = list.map(cardHTML).join('')
+    fillCovers(grid)
+    $('#btn-view').innerHTML = `<svg class="i"><use href="#i-${lib.view === 'grid' ? 'list' : 'grid'}"/></svg>`
+    const empty = $('#lib-empty')
+    empty.classList.toggle('hidden', list.length > 0)
+    if (!books.length) empty.innerHTML = `<h2>مكتبتك تنتظر كتبها</h2>
+        امسح التاب ليجد القارئ كل كتب PDF وEPUB وMOBI وAZW3 وFB2 وCBZ وTXT، أو أضف كتبا بعينها.
+        <div class="acts"><button class="solid" data-empty="scan"><svg class="i"><use href="#i-scan"/></svg>مسح التاب</button><button data-empty="add"><svg class="i"><use href="#i-plus"/></svg>إضافة كتب</button></div>`
+    else empty.innerHTML = q ? `<h2>لا نتائج</h2>لا يوجد كتاب يطابق «${esc(lib.q)}».` : `<h2>لا كتب هنا بعد</h2>${shelves.some(s => s.id === lib.tab) ? 'أضف كتبا إلى هذا الرف من قائمة الكتاب: زر النقاط الثلاث ثم "إضافة إلى رف".' : 'اختر تبويبا آخر.'}`
+}
+
+$('#lib-empty').addEventListener('click', e => {
+    const a = e.target.closest('[data-empty]')?.dataset.empty
+    if (a === 'scan') startScan(true)
+    if (a === 'add') addFilesClick()
+})
+$('#grid').addEventListener('click', e => {
+    const more = e.target.closest('[data-more]')
+    if (more) { e.stopPropagation(); return bookMenu(books.find(b => b.id === more.dataset.more)) }
+    const card = e.target.closest('.book')
+    if (card) openBook(books.find(b => b.id === card.dataset.id))
+})
+// long press on a card opens its menu
+let lpT
+$('#library').addEventListener('pointerdown', e => {
+    const card = e.target.closest('.book, .spine'); if (!card) return
+    lpT = setTimeout(() => { lpT = 'fired'; bookMenu(books.find(b => b.id === card.dataset.id)) }, 600)
+})
+for (const ev of ['pointerup', 'pointercancel', 'pointermove']) $('#library').addEventListener(ev, e => { if (ev !== 'pointermove' || Math.abs(e.movementY) > 4) { if (lpT !== 'fired') clearTimeout(lpT) } })
+$('#library').addEventListener('click', e => { if (lpT === 'fired') { e.stopPropagation(); e.preventDefault(); lpT = null } }, true)
+$('#library').addEventListener('contextmenu', e => e.preventDefault())
+
+$('#tabs').addEventListener('click', e => {
+    const t = e.target.closest('[data-tab]')?.dataset.tab
+    if (!t) return
+    if (t === '+') return shelfDialog()
+    lib.tab = t; renderLib()
+})
+$('#shelf-manage').addEventListener('click', e => {
+    const a = e.target.closest('[data-sm]')?.dataset.sm
+    const sh = shelves.find(s => s.id === lib.tab)
+    if (!sh) return
+    if (a === 'rename') shelfDialog(sh)
+    if (a === 'del') confirmBox(`حذف رف «${esc(sh.name)}»؟`, 'الكتب نفسها تبقى في المكتبة.', 'حذف الرف', () => {
+        shelves = shelves.filter(s => s !== sh); saveShelves()
+        for (const b of books) b.shelves = (b.shelves || []).filter(x => x !== sh.id)
+        saveBooks(); lib.tab = 'all'; renderLib()
+    })
+})
+function shelfDialog(sh, then) {
+    modal(`<h3>${sh ? 'إعادة تسمية الرف' : 'رف جديد'}</h3><input id="shelf-name" style="width:100%" maxlength="40" placeholder="مثال: كتب التفسير" value="${esc(sh?.name || '')}">
+        <div class="acts"><button class="solid" data-a="ok">${sh ? 'حفظ' : 'إنشاء الرف'}</button><button class="flat" data-a="x">إلغاء</button></div>`, box => {
+        const inp = box.querySelector('#shelf-name'); inp.focus()
+        const ok = () => {
+            const name = inp.value.trim(); if (!name) return inp.focus()
+            if (sh) sh.name = name
+            else { sh = { id: 's' + Date.now().toString(36), name }; shelves.push(sh) }
+            saveShelves(); closeModal()
+            if (then) then(sh); else { lib.tab = sh.id; renderLib() }
+        }
+        inp.onkeydown = e => { if (e.key === 'Enter') ok() }
+        box.onclick = e => { const a = e.target.closest('[data-a]')?.dataset.a; if (a === 'ok') ok(); if (a === 'x') closeModal() }
+    })
+}
+function confirmBox(title, text, okLabel, onOk) {
+    modal(`<h3>${title}</h3><p>${text}</p><div class="acts"><button class="solid" data-a="ok">${okLabel}</button><button class="flat" data-a="x">إلغاء</button></div>`, box => {
+        box.onclick = e => { const a = e.target.closest('[data-a]')?.dataset.a; if (a === 'ok') { closeModal(); onOk() } if (a === 'x') closeModal() }
+    })
+}
+
+$('#btn-find').onclick = () => { $('#lib-find').classList.toggle('hidden'); if (!$('#lib-find').classList.contains('hidden')) $('#lib-search').focus() }
+$('#btn-find-x').onclick = () => { lib.q = ''; $('#lib-search').value = ''; $('#lib-find').classList.add('hidden'); renderLib() }
+$('#lib-search').addEventListener('input', e => { lib.q = e.target.value; renderLib() })
+$('#lib-sort').value = LS.get('sort', 'recent')
+$('#lib-sort').addEventListener('change', () => { LS.set('sort', $('#lib-sort').value); renderLib() })
+$('#btn-view').onclick = () => { lib.view = lib.view === 'grid' ? 'list' : 'grid'; LS.set('view', lib.view); renderLib() }
+
+function bookMenu(b) {
+    if (!b) return
+    const fxl = b.fmt === 'PDF' || b.fmt === 'CBZ'
+    const row = (a, icon, label, hint = '') => `<button class="act" data-a="${a}"><svg class="i"><use href="#i-${icon}"/></svg>${label}${hint ? `<small>${hint}</small>` : ''}</button>`
+    const shelfNames = shelves.filter(s => b.shelves?.includes(s.id)).map(s => s.name).join('، ')
+    modal(`<div class="bm-head"><div>${coverHTML(b)}</div><div style="min-width:0"><h3 style="margin:0">${esc(b.title)}</h3>
+            <div class="mut">${esc(b.author || '')}</div><div class="mut" style="font-size:14px;margin-top:4px">${b.opened ? `${pct(b)}% مقروء` : 'لم تبدأه بعد'}</div></div></div>
+        ${b.missing ? '' : row('open', 'play', b.opened ? 'تابع القراءة' : 'ابدأ القراءة', b.page ? `صفحة ${b.page}` : '')}
+        ${b.opened && !b.missing ? row('restart', 'restart', 'ابدأ من البداية') : ''}
+        ${row('pin', 'pin', b.pinned ? 'إزالة من الرف' : 'تثبيت على الرف')}
+        ${row('shelf', 'shelf', 'إضافة إلى رف', shelfNames)}
+        ${row('done', 'check', isDone(b) ? 'تعليم كغير مقروء' : 'تعليم كمقروء')}
+        ${b.notes.length || b.marks.length ? row('export', 'export', 'تصدير التظليل والعلامات', `${b.notes.length + b.marks.length}`) : ''}
+        ${fxl ? row('dir', 'swap', 'اتجاه الصفحات', b.dir === 'ltr' ? 'من اليسار' : b.dir === 'rtl' ? 'من اليمين' : 'تلقائي') : ''}
+        ${row('hide', 'hide', 'إزالة من المكتبة', 'الملف يبقى في التاب')}
+        <dl class="info"><dt>الصيغة</dt><dd>${b.fmt}، ${fmtSize(b.size)}</dd><dt>الملف</dt><dd><bdi dir="ltr">${esc(b.path || b.name)}</bdi></dd>
+        <dt>أضيف</dt><dd>${fmtDate(b.added)}</dd><dt>آخر قراءة</dt><dd>${fmtDate(b.opened)}</dd>
+        ${b.time > 60000 ? `<dt>وقت القراءة</dt><dd>${fmtMin(b.time)}</dd>` : ''}${b.err ? `<dt>آخر خطأ</dt><dd>${esc(b.err)}</dd>` : ''}</dl>`, box => {
+        fillCovers(box)
+        box.onclick = e => {
+            const a = e.target.closest('[data-a]')?.dataset.a
+            if (!a) return
+            if (a === 'open') { closeModal(); openBook(b) }
+            if (a === 'restart') { b.loc = null; b.frac = 0; b.finished = false; saveBooks(); closeModal(); openBook(b) }
+            if (a === 'pin') { b.pinned = !b.pinned; b.pinnedAt = Date.now(); saveBooks(); closeModal(); renderLib(); toast(b.pinned ? 'ثُبّت على الرف' : 'أزيل من الرف') }
+            if (a === 'shelf') shelfPicker(b)
+            if (a === 'done') { const d = isDone(b); b.finished = !d; if (d && b.frac >= .985) b.frac = .98; saveBooks(); closeModal(); renderLib() }
+            if (a === 'export') exportNotes(b)
+            if (a === 'dir') { b.dir = !b.dir ? 'rtl' : b.dir === 'rtl' ? 'ltr' : undefined; saveBooks(); bookMenu(b) }
+            if (a === 'hide') confirmBox('إزالة الكتاب من المكتبة؟', 'لن يُحذف الملف من التاب، ولن يعيده المسح. يمكنك استعادته من الإعدادات.', 'إزالة', () => {
+                books = books.filter(x => x.id !== b.id); hiddenIds.push(b.id); LS.set('hidden', hiddenIds)
+                hiddenBooks.push({ id: b.id, uri: b.uri, name: b.name, size: b.size, path: b.path }); LS.set('hiddenBooks', hiddenBooks)
+                saveBooks(); coverDel(b.id); renderLib(); toast('أزيل من المكتبة')
+            })
+        }
+    })
+}
+let hiddenBooks = LS.get('hiddenBooks', [])
+
+function shelfPicker(b) {
+    const draw = () => modal(`<h3>إضافة «${esc(b.title)}» إلى رف</h3>
+        ${shelves.map(s => `<div class="check ${b.shelves?.includes(s.id) ? 'on' : ''}" data-s="${s.id}"><i>${b.shelves?.includes(s.id) ? '✓' : ''}</i>${esc(s.name)}</div>`).join('') || '<p class="mut">لا رفوف بعد.</p>'}
+        <div class="acts"><button data-a="new"><svg class="i"><use href="#i-plus"/></svg>رف جديد</button><button class="solid" data-a="x">تم</button></div>`, box => {
+        box.onclick = e => {
+            const s = e.target.closest('[data-s]')?.dataset.s
+            if (s) { b.shelves = b.shelves || []; b.shelves = b.shelves.includes(s) ? b.shelves.filter(x => x !== s) : [...b.shelves, s]; saveBooks(); draw() }
+            const a = e.target.closest('[data-a]')?.dataset.a
+            if (a === 'new') shelfDialog(null, sh => { b.shelves = [...(b.shelves || []), sh.id]; saveBooks(); draw() })
+            if (a === 'x') { closeModal(); renderLib() }
+        }
+    })
+    draw()
+}
+
+function exportNotes(b) {
+    const lines = [`${b.title}${b.author ? ' - ' + b.author : ''}`, '']
+    if (b.notes.length) { lines.push('التظليل والملاحظات', ''); for (const n of b.notes) lines.push(`«${n.text}»`, ...(n.note ? [`ملاحظة: ${n.note}`] : []), n.label ? `(${n.label})` : '', '') }
+    if (b.marks.length) { lines.push('العلامات', ''); for (const m of b.marks) lines.push(`- ${m.label || ''} ${m.text || ''}`.trim()) }
+    saveTextFile(`${b.title} - ملاحظات.txt`, 'text/plain', lines.join('\n'))
+}
+function saveTextFile(name, mime, text) {
+    if (A?.saveText) return A.saveText(name.replace(/[\\/:*?"<>|]/g, '_'), mime, text)
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: mime })); a.download = name; a.click()
+}
+
+// scanning
+let scanning = false
+function startScan(userAsked) {
+    if (!A) { if (userAsked) addFilesClick(); return }
+    if (!A.hasAllFiles()) {
+        if (!userAsked) return
+        return confirmBox('السماح بالوصول إلى الملفات', 'ليجد القارئ كل الكتب في التاب يحتاج صلاحية "الوصول إلى كل الملفات". سيفتح أندرويد صفحة الإعدادات: فعّل الصلاحية ثم ارجع للتطبيق وسيبدأ المسح وحده. القارئ لا يرسل أي ملف خارج التاب.', 'فتح الإعدادات', () => { pendingScan = true; A.requestAllFiles() })
+    }
+    if (scanning) return
+    scanning = true
+    $('#scanbar').classList.remove('hidden'); $('#scan-text').textContent = 'جار مسح التاب'
+    A.scanDevice()
+}
+let pendingScan = false
+$('#btn-scan').onclick = () => startScan(true)
+
+function addFilesClick() {
+    if (A) A.pickFiles()
+    else $('#file-input').click()
+}
+$('#btn-add').onclick = addFilesClick
+$('#file-input').addEventListener('change', e => {
+    const list = Array.from(e.target.files).map(f => {
+        const uri = 'mem:' + f.name + ':' + f.size
+        memFiles.set(hid(uri), f)
+        return { uri, name: f.name, size: f.size }
+    })
+    addFiles(list)
+    e.target.value = ''
+})
+$('#btn-theme-lib').onclick = () => { const k = Object.keys(THEMES); S.theme = k[(k.indexOf(S.theme) + 1) % k.length]; saveSettings(); applyTheme(); toast(THEMES[S.theme].name) }
+
+// app settings
+const switchRow = (key, label, help) => `<div class="switch ${S[key] ? 'on' : ''}" data-sw="${key}"><div class="grow">${label}${help ? `<small>${help}</small>` : ''}</div><i></i></div>`
+function appSettings() {
+    const missing = books.filter(b => b.missing).length
+    modal(`<h3>الإعدادات</h3>
+        <div class="group-title">المكتبة</div>
+        ${A ? switchRow('autoScan', 'مسح التاب عند كل تشغيل', 'يجد الكتب الجديدة وحده ويعلّم المحذوفة "مفقود".') : ''}
+        ${switchRow('openLast', 'فتح آخر كتاب عند تشغيل التطبيق', 'يبدأ مباشرة من الصفحة التي توقفت عندها.')}
+        <button class="act" data-a="scan"><svg class="i"><use href="#i-scan"/></svg>مسح التاب الآن</button>
+        ${A ? '<button class="act" data-a="folder"><svg class="i"><use href="#i-plus"/></svg>إضافة مجلد بعينه<small>من بطاقة ذاكرة أو تخزين سحابي</small></button>' : ''}
+        ${missing ? `<button class="act" data-a="missing"><svg class="i"><use href="#i-close"/></svg>إزالة الكتب المفقودة<small>${missing}</small></button>` : ''}
+        ${hiddenBooks.length ? `<button class="act" data-a="unhide"><svg class="i"><use href="#i-restart"/></svg>استعادة الكتب المزالة<small>${hiddenBooks.length}</small></button>` : ''}
+        <div class="group-title">النسخة الاحتياطية</div>
+        <button class="act" data-a="backup"><svg class="i"><use href="#i-export"/></svg>حفظ نسخة احتياطية<small>المواضع والعلامات والتظليل والرفوف</small></button>
+        <button class="act" data-a="restore"><svg class="i"><use href="#i-restart"/></svg>استعادة من نسخة احتياطية</button>
+        <div class="group-title">حول التطبيق</div>
+        <p style="margin:6px 0">قارئ الحبر ${VERSION}. قارئ كتب بأسلوب شاشات الحبر الإلكتروني، يعمل دون إنترنت.<br><b>تطوير أبو عبدالله الشامي</b></p>
+        <p class="mut" style="font-size:13.5px;margin:0">مكونات مفتوحة المصدر: foliate-js (MIT)، PDF.js (Apache 2.0)، zip.js (BSD-3)، fflate (MIT)، خطا أميري ونوتو نسخ (OFL).</p>
+        <div class="acts"><button data-a="wa">تواصل مع المطور</button><button class="solid" data-a="x">إغلاق</button></div>`, box => {
+        box.onclick = e => {
+            const sw = e.target.closest('[data-sw]')?.dataset.sw
+            if (sw) { S[sw] = !S[sw]; saveSettings(); appSettings(); if (sw === 'autoScan' && S.autoScan) startScan(true); return }
+            const a = e.target.closest('[data-a]')?.dataset.a
+            if (a === 'x') closeModal()
+            if (a === 'wa') openUrl('https://wa.me/963968744241')
+            if (a === 'scan') { closeModal(); startScan(true) }
+            if (a === 'folder') { closeModal(); A.pickFolder() }
+            if (a === 'missing') { const gone = books.filter(b => b.missing); books = books.filter(b => !b.missing); gone.forEach(b => coverDel(b.id)); saveBooks(); renderLib(); appSettings(); toast(`أزيل ${booksWord(gone.length)}`) }
+            if (a === 'unhide') { hiddenIds = []; LS.set('hidden', []); const back = hiddenBooks; hiddenBooks = []; LS.set('hiddenBooks', []); closeModal(); addFiles(back) }
+            if (a === 'backup') saveTextFile(`قارئ الحبر - نسخة ${today()}.json`, 'application/json', JSON.stringify({ app: 'InkReader', v: 1, books, shelves, settings: S, hidden: hiddenIds, hiddenBooks }))
+            if (a === 'restore') { if (A) A.pickText(); else toast('الاستعادة متاحة في تطبيق أندرويد') }
+        }
+    })
+}
+$('#btn-settings').onclick = appSettings
+
+function restoreBackup(text) {
+    try {
+        const d = JSON.parse(text)
+        if (d.app !== 'InkReader' || !Array.isArray(d.books)) throw 0
+        const byId = new Map(books.map(b => [b.id, b]))
+        let n = 0
+        for (const rb of d.books) {
+            const b = byId.get(rb.id) || books.find(x => x.name === rb.name && x.size === rb.size)
+            if (b) { Object.assign(b, { frac: rb.frac, loc: rb.loc, page: rb.page, total: rb.total, opened: rb.opened, marks: rb.marks || [], notes: rb.notes || [], shelves: rb.shelves || [], pinned: rb.pinned, pinnedAt: rb.pinnedAt, finished: rb.finished, time: rb.time, stop: rb.stop, chap: rb.chap, dir: rb.dir }); n++ }
+            else { books.push({ ...rb, meta: 0 }); n++ }
+        }
+        for (const s of d.shelves || []) if (!shelves.some(x => x.id === s.id)) shelves.push(s)
+        saveBooks(); saveShelves(); closeModal(); renderLib(); metaQueue()
+        toast(`استُعيدت بيانات ${booksWord(n)}`)
+    } catch { toast('الملف ليس نسخة احتياطية من قارئ الحبر', 3500) }
+}
+
+// ---------- reader ----------
+let view = null, cur = null, isFXL = false, rtl = false, lastLoc = null
+let turns = 0, swipeAt = 0, tapGuard = 0, selCtx = null, clockT = null, sliding = false, lastTurn = 0
+
+async function openBook(b) {
+    if (!b) return
+    busy(true, 'جار فتح الكتاب', b.title)
+    clearInterval(clockT)
+    let book
+    try {
+        book = await bookFromRecord(b)
+    } catch (e) {
+        busy(false)
+        b.err = String(e?.message || e).slice(0, 200); saveBooks()
+        modal(`<h3>تعذر فتح الكتاب</h3><p>${esc(b.err)}</p><div class="acts"><button onclick="document.getElementById('modal').classList.add('hidden')">حسنا</button></div>`)
+        return
+    }
+    // book scripts never run: inject a CSP into every (X)HTML section; missing resources don't break loading
+    book.transformTarget?.addEventListener('data', ({ detail }) => {
+        const csp = `<meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'"/>`
+        detail.data = Promise.resolve(detail.data).then(d => typeof d === 'string' && /html/.test(detail.type)
+            ? (/<head[^>]*>/i.test(d) ? d.replace(/<head([^>]*)>/i, `<head$1>${csp}`) : d) : d).catch(() => '')
+    })
+    closeView()
+    cur = b
+    isFXL = book.rendition?.layout === 'pre-paginated'
+    rtl = false
+    if (isFXL) {
+        const guess = isAr(langStr(book.metadata?.title)) || isAr(b.name) || /^ar/.test(langStr(book.metadata?.language)) ? 'rtl' : 'ltr'
+        book.dir = b.dir || guess
+        rtl = book.dir === 'rtl'
+    }
+    view = document.createElement('foliate-view')
+    $('#view-wrap').append(view)
+    try {
+        await view.open(book)
+        bindView()
+        applyRenderer()
+        await view.init({ lastLocation: b.loc || null, showTextStart: !b.loc })
+    } catch (e) {
+        closeView(); busy(false)
+        modal(`<h3>تعذر عرض الكتاب</h3><p>${esc(e?.message || e)}</p><div class="acts"><button onclick="document.getElementById('modal').classList.add('hidden')">حسنا</button></div>`)
+        return
+    }
+    b.opened = Date.now(); b.err = undefined; saveBooks()
+    $('#library').classList.add('hidden'); $('#reader').classList.remove('hidden')
+    $('#r-title').textContent = b.title
+    hideChrome()
+    busy(false)
+    A?.setReading(true, S.vol)
+    if (S.light != null) A?.setBrightness(S.light / 100)
+    A?.lockRotation(!!S.rotLock); $('#r-rot').classList.toggle('lock-on', !!S.rotLock)
+    lastTurn = Date.now()
+    tickClock(); clockT = setInterval(tickClock, 30000)
+    $('#selbar [data-act="hl"]').classList.toggle('hidden', isFXL)
+    $('#selbar [data-act="note"]').classList.toggle('hidden', isFXL)
+}
+
+function closeView() {
+    if (!view) return
+    try { view.close(); view.book?.destroy?.() } catch {}
+    view.remove(); view = null; lastLoc = null; selCtx = null
+}
+function closeReader() {
+    saveBooks()
+    closeView(); closeSheets(); hideChrome(); hideSel()
+    clearInterval(clockT)
+    A?.setReading(false, false); A?.setBrightness(-1); A?.lockRotation(false)
+    $('#reader').classList.add('hidden'); $('#library').classList.remove('hidden')
+    cur = null
+    renderLib(); metaQueue()
+}
+
+function bindView() {
+    view.addEventListener('load', onDocLoad)
+    view.addEventListener('relocate', onRelocate)
+    view.addEventListener('external-link', e => { e.preventDefault(); openUrl(e.detail.href_) })
+    view.addEventListener('create-overlay', e => {
+        for (const n of cur.notes) if (n.index === e.detail.index) view.addAnnotation({ value: n.cfi })
+    })
+    view.addEventListener('draw-annotation', e => e.detail.draw(Overlayer.highlight, { color: THEMES[S.theme].hl }))
+    view.addEventListener('show-annotation', e => { tapGuard = Date.now(); showNote(e.detail.value) })
+    // own touch handling: block the paginator's finger-follow scrolling (e-ink pages jump, they don't slide)
+    for (const t of ['touchstart', 'touchmove', 'touchend'])
+        view.addEventListener(t, e => { if (!isFXL) e.stopPropagation(); touch(e, null) }, { capture: true, passive: false })
+    view.addEventListener('click', e => tapAt(e.clientX, e.clientY))
+}
+
+const hasSel = doc => { const s = doc?.getSelection?.(); return !!s && !s.isCollapsed }
+let tx = 0, ty = 0, tt = 0
+function touch(e, doc) {
+    const t = e.changedTouches?.[0]
+    if (!t) return
+    if (e.type === 'touchstart') { tx = t.clientX; ty = t.clientY; tt = Date.now(); return }
+    const dx = t.clientX - tx, dy = t.clientY - ty
+    if (e.type === 'touchmove') {
+        if (!isFXL && e.touches.length === 1 && Math.abs(dx) > Math.abs(dy) && !hasSel(doc) && e.cancelable) e.preventDefault()
+        return
+    }
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5 && Date.now() - tt < 900 && !hasSel(doc)) {
+        swipeAt = Date.now()
+        turn(dx > 0 ? 'left' : 'right')
+    }
+}
+
+function onDocLoad(e) {
+    const { doc, index } = e.detail
+    const win = doc.defaultView
+    if (!isFXL) {
+        if (!doc.documentElement.dir && /^(ar|fa|ur|he)/.test(langStr(view.book.metadata?.language))) doc.documentElement.dir = 'rtl'
+        rtl = win.getComputedStyle(doc.body || doc.documentElement).direction === 'rtl'
+    }
+    for (const t of ['touchstart', 'touchmove', 'touchend'])
+        win.addEventListener(t, ev => { if (!isFXL) ev.stopPropagation(); touch(ev, doc) }, { capture: true, passive: false })
+    doc.addEventListener('click', ev => {
+        if (ev.defaultPrevented || ev.target.closest?.('a[href]')) return
+        if (!$('#selbar').classList.contains('hidden')) { doc.getSelection()?.removeAllRanges(); hideSel(); return }
+        const fr = win.frameElement?.getBoundingClientRect()
+        if (!fr) return
+        const X = fr.left + ev.clientX * fr.width / win.innerWidth
+        const Y = fr.top + ev.clientY * fr.height / win.innerHeight
+        setTimeout(() => tapAt(X, Y), 0)
+    })
+    doc.addEventListener('keydown', onKey)
+    let st
+    doc.addEventListener('selectionchange', () => { clearTimeout(st); st = setTimeout(() => checkSel(doc, index), 300) })
+}
+
+function tapAt(X, Y) {
+    if (!view || Date.now() - swipeAt < 450 || Date.now() - tapGuard < 450) return
+    if (anyOpen()) { closeSheets(); hideChrome(); return }
+    const w = innerWidth
+    if (X < w * 0.3) turn('left')
+    else if (X > w * 0.7) turn('right')
+    else toggleChrome()
+}
+function turn(side) {
+    if (!view) return
+    hideChrome()
+    const forward = (side === 'left') === rtl
+    step(forward)
+}
+function step(forward) {
+    flashTick()
+    return forward ? view.next() : view.prev()
+}
+function flashTick() {
+    if (!S.flash || ++turns % S.flash) return
+    const f = $('#flash')
+    f.style.background = THEMES[S.theme].fg; f.style.display = 'block'
+    setTimeout(() => { f.style.background = THEMES[S.theme].bg; setTimeout(() => { f.style.display = 'none' }, 70) }, 90)
+}
+function onKey(e) {
+    if (!view || e.target.tagName === 'INPUT') return
+    if (e.key === 'ArrowLeft') turn('left')
+    else if (e.key === 'ArrowRight') turn('right')
+    else if (e.key === 'PageDown' || e.key === ' ') step(true)
+    else if (e.key === 'PageUp') step(false)
+}
+document.addEventListener('keydown', onKey)
+
+function onRelocate(e) {
+    const d = e.detail
+    lastLoc = d
+    cur.frac = d.fraction ?? cur.frac
+    cur.loc = d.cfi
+    if (isFXL) { cur.page = (view.renderer.index ?? 0) + 1; cur.total = view.book.sections.length }
+    cur.opened = Date.now()
+    const now = Date.now(), gap = now - lastTurn
+    if (lastTurn && gap < 300000) { cur.time = (cur.time || 0) + gap; if (day.d !== today()) day = { d: today(), ms: 0 }; day.ms += gap }
+    lastTurn = now
+    const ex = isFXL ? '' : rangeText(d.range).replace(/\s+/g, ' ').trim()
+    cur.stop = isFXL ? '' : ex.slice(0, 240)
+    cur.chap = cur.fmt === 'CBZ' ? '' : d.tocItem?.label?.trim() || ''
+    if ((cur.frac || 0) >= .985) cur.finished = true
+    saveSoon()
+    const pct = Math.round((cur.frac || 0) * 100)
+    const chap = cur.fmt === 'CBZ' ? '' : d.tocItem?.label || ''
+    let pos
+    if (isFXL) pos = `صفحة ${cur.page} من ${cur.total}`
+    else pos = d.location ? `موقع ${d.location.current + 1} من ${d.location.total}، ${pct}%` : `${pct}%`
+    $('#st-chap').textContent = chap
+    $('#st-pos').textContent = pos
+    const left = !isFXL && d.time?.section ? Math.ceil(d.time.section) : 0
+    $('#st-left').textContent = left ? `باقي الفصل ${left} د` : ''
+    $('#bb-chap').textContent = chap
+    $('#bb-pos').textContent = isFXL ? pos : `${pct}%`
+    if (!sliding) $('#bb-slider').value = Math.round((cur.frac || 0) * 1000)
+    $('#dogear').style.display = marksHere().length ? 'block' : 'none'
+    $('#r-mark').classList.toggle('on', marksHere().length > 0)
+}
+
+// visible text of the page, with a space between blocks (range.toString() glues a heading to its paragraph)
+function rangeText(r) {
+    if (!r?.commonAncestorContainer) return ''
+    const root = r.commonAncestorContainer
+    if (root.nodeType === 3) return r.toString()
+    const w = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    const out = []
+    let n, len = 0
+    while ((n = w.nextNode()) && len < 400) {
+        if (!r.intersectsNode(n)) continue
+        let t = n.nodeValue
+        if (n === r.endContainer) t = t.slice(0, r.endOffset)
+        if (n === r.startContainer) t = t.slice(r.startOffset - (n === r.endContainer ? 0 : 0))
+        out.push(t); len += t.length
+    }
+    return out.join(' ')
+}
+
+function tickClock() {
+    const d = new Date()
+    $('#st-clock').textContent = d.toLocaleTimeString('ar-SY-u-nu-latn', { hour: 'numeric', minute: '2-digit' })
+    const bat = A?.battery?.()
+    $('#st-bat').textContent = bat >= 0 ? `البطارية ${bat}%` : ''
+}
+
+// chrome & sheets
+const sheets = ['#sh-nav', '#sh-search', '#sh-aa']
+const anyOpen = () => sheets.some(s => !$(s).classList.contains('hidden')) || !$('#topbar').classList.contains('hidden') || !$('#lightpop').classList.contains('hidden')
+function toggleChrome() { $('#topbar').classList.contains('hidden') ? showChrome() : hideChrome() }
+function showChrome() { $('#topbar').classList.remove('hidden'); $('#bottombar').classList.remove('hidden') }
+function hideChrome() { $('#topbar').classList.add('hidden'); $('#bottombar').classList.add('hidden'); $('#lightpop').classList.add('hidden') }
+function openSheet(id) { closeSheets(); hideChrome(); $(id).classList.remove('hidden'); $('#dim-shade').classList.remove('hidden') }
+function closeSheets() { for (const s of sheets) $(s).classList.add('hidden'); $('#dim-shade').classList.add('hidden') }
+$('#dim-shade').onclick = closeSheets
+for (const b of document.querySelectorAll('[data-close]')) b.onclick = closeSheets
+$('#r-back').onclick = closeReader
+$('#r-toc').onclick = () => { openSheet('#sh-nav'); navTab('toc') }
+$('#r-search').onclick = () => { openSheet('#sh-search'); setTimeout(() => $('#q').focus(), 50) }
+$('#r-aa').onclick = () => { openSheet('#sh-aa'); renderAa() }
+$('#r-mark').onclick = toggleMark
+$('#r-light').onclick = () => {
+    const p = $('#lightpop'); p.classList.toggle('hidden')
+    $('#light').value = S.light ?? 50; $('#lv').textContent = !A ? 'متاحة في التطبيق' : S.light == null ? 'النظام' : S.light + '%'
+}
+$('#light').addEventListener('input', e => { S.light = +e.target.value; $('#lv').textContent = S.light + '%'; A?.setBrightness(S.light / 100) })
+$('#light').addEventListener('change', saveSettings)
+$('#light-sys').onclick = () => { S.light = null; saveSettings(); A?.setBrightness(-1); $('#lv').textContent = 'النظام' }
+$('#r-rot').onclick = () => {
+    S.rotLock = !S.rotLock; saveSettings(); A?.lockRotation(S.rotLock)
+    $('#r-rot').classList.toggle('lock-on', S.rotLock); toast(S.rotLock ? 'قُفل دوران الشاشة على الاتجاه الحالي' : 'الدوران حر')
+}
+$('#r-goto').onclick = () => {
+    hideChrome()
+    const total = isFXL ? view.book.sections.length : 100
+    modal(`<h3>${isFXL ? 'انتقال إلى صفحة' : 'انتقال إلى نسبة من الكتاب'}</h3>
+        <div class="row"><input id="goto-n" type="number" inputmode="numeric" min="${isFXL ? 1 : 0}" max="${total}" class="grow" placeholder="${isFXL ? `من 1 إلى ${total}` : 'من 0 إلى 100'}"><span class="mut">${isFXL ? `من ${total}` : '%'}</span></div>
+        <div class="acts"><button class="solid" data-a="go">انتقال</button><button class="flat" data-a="x">إلغاء</button></div>`, box => {
+        const inp = box.querySelector('#goto-n'); inp.focus()
+        const go = () => {
+            const n = +inp.value
+            if (!inp.value || isNaN(n) || n < (isFXL ? 1 : 0) || n > total) return toast(isFXL ? `اكتب رقما من 1 إلى ${total}` : 'اكتب نسبة من 0 إلى 100')
+            closeModal(); flashTick()
+            isFXL ? view.goTo(n - 1) : view.goToFraction(n / 100)
+        }
+        inp.onkeydown = e => { if (e.key === 'Enter') go() }
+        box.onclick = e => { const a = e.target.closest('[data-a]')?.dataset.a; if (a === 'go') go(); if (a === 'x') closeModal() }
+    })
+}
+$('#bb-hist').onclick = () => view?.history.back()
+$('#bb-slider').addEventListener('input', () => { sliding = true })
+$('#bb-slider').addEventListener('change', async e => { await view?.goToFraction(+e.target.value / 1000); sliding = false })
+
+// bookmarks
+function marksHere() {
+    if (!lastLoc || !cur) return []
+    if (isFXL) return cur.marks.filter(m => m.idx === view.renderer.index)
+    const l = lastLoc.location
+    if (!l) return []
+    return cur.marks.filter(m => m.lc >= l.current && m.lc < Math.max(l.next, l.current + 1))
+}
+function toggleMark() {
+    if (!lastLoc) return
+    const here = marksHere()
+    if (here.length) { cur.marks = cur.marks.filter(m => !here.includes(m)); toast('أزيلت العلامة') }
+    else {
+        const text = rangeText(lastLoc.range).replace(/\s+/g, ' ').trim().slice(0, 140)
+        cur.marks.push({ cfi: lastLoc.cfi, lc: lastLoc.location?.current, idx: isFXL ? view.renderer.index : undefined,
+            label: lastLoc.tocItem?.label || '', text: isFXL ? `صفحة ${cur.page}` : text, t: Date.now() })
+        toast('أضيفت علامة')
+    }
+    saveBooks()
+    onRelocate({ detail: lastLoc })
+}
+
+// navigation sheet
+let curTab = 'toc'
+for (const b of document.querySelectorAll('#sh-nav [data-tab]')) b.onclick = () => navTab(b.dataset.tab)
+function navTab(tab) {
+    curTab = tab
+    for (const b of document.querySelectorAll('#sh-nav [data-tab]')) b.classList.toggle('on', b.dataset.tab === tab)
+    const body = $('#nav-body')
+    if (tab === 'toc') {
+        const rows = []
+        const walk = (items, lvl) => { for (const it of items || []) { rows.push({ it, lvl }); walk(it.subitems, lvl + 1) } }
+        walk(view.book.toc, 0)
+        const curHref = lastLoc?.tocItem?.href
+        body.innerHTML = rows.length ? rows.map(({ it, lvl }, i) => `<div class="list-item toc-l${Math.min(lvl, 3)} ${it.href === curHref ? 'cur' : ''}" data-i="${i}">${esc(it.label?.trim() || '—')}</div>`).join('')
+            : '<p class="mut">لا يحتوي هذا الكتاب على فهرس.</p>'
+        body.onclick = e => { const r = rows[e.target.closest('[data-i]')?.dataset.i]; if (r?.it.href) { view.goTo(r.it.href); closeSheets() } }
+        body.querySelector('.cur')?.scrollIntoView({ block: 'center' })
+    } else if (tab === 'marks') {
+        const list = [...cur.marks].sort((a, b) => (a.lc ?? a.idx ?? 0) - (b.lc ?? b.idx ?? 0))
+        body.innerHTML = list.length ? list.map((m, i) => `<div class="list-item" data-i="${i}"><button class="x" data-del="${i}">✕</button>${esc(m.text || m.label || 'علامة')}<small>${esc(m.label)}، ${new Date(m.t).toLocaleDateString('ar-SY-u-nu-latn')}</small></div>`).join('')
+            : '<p class="mut">لا علامات بعد. اضغط رمز العلامة في الشريط العلوي لتعليم الصفحة الحالية.</p>'
+        body.onclick = e => {
+            const del = e.target.closest('[data-del]')
+            if (del) { cur.marks = cur.marks.filter(m => m !== list[del.dataset.del]); saveBooks(); navTab('marks'); onRelocate({ detail: lastLoc }); return }
+            const m = list[e.target.closest('[data-i]')?.dataset.i]
+            if (m) { view.goTo(m.cfi); closeSheets() }
+        }
+    } else {
+        const list = [...cur.notes]
+        body.innerHTML = list.length ? list.map((n, i) => `<div class="list-item" data-i="${i}"><button class="x" data-del="${i}">✕</button>«${esc(n.text.slice(0, 200))}»${n.note ? `<small>ملاحظة: ${esc(n.note)}</small>` : ''}<small>${esc(n.label || '')}</small></div>`).join('')
+            : `<p class="mut">${isFXL ? 'التظليل غير متاح في ملفات PDF والقصص المصورة في هذا الإصدار.' : 'لا تظليل بعد. اضغط مطولا على كلمة ثم حدد النص واختر "تظليل".'}</p>`
+        body.onclick = e => {
+            const del = e.target.closest('[data-del]')
+            if (del) { removeNote(list[del.dataset.del]); navTab('notes'); return }
+            const n = list[e.target.closest('[data-i]')?.dataset.i]
+            if (n) { view.goTo(n.cfi); closeSheets() }
+        }
+    }
+}
+
+// selection & highlights
+function checkSel(doc, index) {
+    const sel = doc.getSelection()
+    if (!sel || sel.isCollapsed || !sel.rangeCount) { if (selCtx?.doc === doc) hideSel(); return }
+    const text = sel.toString().trim()
+    if (!text) return
+    selCtx = { doc, index, range: sel.getRangeAt(0).cloneRange(), text }
+    $('#selbar').classList.remove('hidden')
+}
+function hideSel() { $('#selbar').classList.add('hidden'); selCtx = null }
+$('#selbar').addEventListener('click', e => {
+    const act = e.target.closest('[data-act]')?.dataset.act
+    if (!act || !selCtx) return
+    const ctx = selCtx
+    if (act === 'copy') copyText(ctx.text)
+    if (act === 'find') { openSheet('#sh-search'); $('#q').value = ctx.text.slice(0, 60); doSearch() }
+    if (act === 'hl') addNote(ctx, '')
+    if (act === 'note') {
+        modal(`<h3>ملاحظة</h3><p class="mut">«${esc(ctx.text.slice(0, 200))}»</p><textarea id="note-t"></textarea>
+            <div class="acts"><button data-a="ok">حفظ</button><button data-a="x" class="flat">إلغاء</button></div>`, box => {
+            box.querySelector('#note-t').focus()
+            box.onclick = ev => { const a = ev.target.closest('[data-a]')?.dataset.a; if (a === 'ok') { addNote(ctx, box.querySelector('#note-t').value.trim()); closeModal() } if (a === 'x') closeModal() }
+        })
+    }
+    ctx.doc.getSelection()?.removeAllRanges()
+    hideSel()
+})
+function addNote(ctx, note) {
+    const cfi = view.getCFI(ctx.index, ctx.range)
+    cur.notes.push({ cfi, index: ctx.index, text: ctx.text.slice(0, 600), note, label: lastLoc?.tocItem?.label || '', t: Date.now() })
+    saveBooks()
+    view.addAnnotation({ value: cfi })
+    toast(note ? 'حُفظت الملاحظة' : 'ظُلّل النص')
+}
+function removeNote(n) {
+    cur.notes = cur.notes.filter(x => x !== n); saveBooks()
+    view.deleteAnnotation({ value: n.cfi })
+}
+function showNote(cfi) {
+    const n = cur.notes.find(x => x.cfi === cfi)
+    if (!n) return
+    modal(`<h3>تظليل</h3><p>«${esc(n.text)}»</p><textarea id="note-t" placeholder="ملاحظتك">${esc(n.note || '')}</textarea>
+        <div class="acts"><button data-a="save">حفظ الملاحظة</button><button data-a="del">حذف التظليل</button><button data-a="x" class="flat">إغلاق</button></div>`, box => {
+        box.onclick = e => {
+            const a = e.target.closest('[data-a]')?.dataset.a
+            if (a === 'save') { n.note = box.querySelector('#note-t').value.trim(); saveBooks(); closeModal(); toast('حُفظت') }
+            if (a === 'del') { removeNote(n); closeModal() }
+            if (a === 'x') closeModal()
+        }
+    })
+}
+function redrawNotes() {
+    if (!view || isFXL) return
+    for (const { index } of view.renderer.getContents?.() || [])
+        for (const n of cur.notes) if (n.index === index) view.addAnnotation({ value: n.cfi })
+}
+
+// search
+let searchGen = 0
+$('#q-go').onclick = doSearch
+$('#q').addEventListener('keydown', e => { if (e.key === 'Enter') doSearch() })
+async function doSearch() {
+    const q = $('#q').value.trim()
+    const my = ++searchGen
+    const out = $('#q-results'), st = $('#q-status')
+    out.innerHTML = ''
+    if (!q || !view) return
+    const items = []
+    const add = (label, ex, go) => {
+        items.push(go)
+        out.insertAdjacentHTML('beforeend', `<div class="list-item" data-i="${items.length - 1}">${esc(ex.pre)}<mark>${esc(ex.match)}</mark>${esc(ex.post)}<small>${esc(label)}</small></div>`)
+    }
+    out.onclick = e => { const g = items[e.target.closest('[data-i]')?.dataset.i]; if (g) { g(); closeSheets() } }
+    st.textContent = 'جار البحث…'
+    try {
+        if (isFXL) {
+            const pdf = view.book.pdf
+            if (!pdf) { st.textContent = 'البحث غير متاح في القصص المصورة (صور بلا نص).'; return }
+            const nq = norm(q)
+            for (let i = 1; i <= pdf.numPages && items.length < 300; i++) {
+                if (my !== searchGen) return
+                const t = await pdfPageText(await pdf.getPage(i), nq)
+                for (let k = t.indexOf(nq); k >= 0 && items.length < 300; k = t.indexOf(nq, k + nq.length))
+                    add(`صفحة ${i}`, { pre: t.slice(Math.max(0, k - 40), k), match: t.slice(k, k + nq.length), post: t.slice(k + nq.length, k + nq.length + 40) }, () => view.goTo(i - 1))
+                if (i % 10 === 0) st.textContent = `جار البحث… صفحة ${i} من ${pdf.numPages}`
+            }
+        } else {
+            for await (const r of view.search({ query: q, matchCase: false, matchDiacritics: false, matchWholeWords: false, drawOptions: { color: THEMES[S.theme].fg, width: 2 } })) {
+                if (my !== searchGen) return
+                if (r === 'done') break
+                if (r.progress != null) st.textContent = `جار البحث… ${Math.round(r.progress * 100)}%`
+                else if (r.subitems) for (const s of r.subitems) add(r.label || '', s.excerpt, () => view.goTo(s.cfi))
+            }
+        }
+        st.textContent = items.length ? `${items.length} نتيجة` : 'لا توجد نتائج. في ملفات PDF الممسوحة ضوئيا لا يوجد نص قابل للبحث.'
+    } catch (e) { st.textContent = 'تعذر البحث: ' + (e?.message || e) }
+}
+
+// PDF text: items come in content-stream order, which for many Arabic PDFs is visual
+// (right-to-left runs reversed). Build both orders per line and keep the one that matches.
+const BIDI = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+async function pdfPageText(page, nq) {
+    const { items } = await page.getTextContent()
+    const lines = []
+    let y = null, line = []
+    for (const it of items) {
+        const iy = Math.round(it.transform?.[5] ?? 0)
+        if (y !== null && Math.abs(iy - y) > 2) { lines.push(line); line = [] }
+        y = iy; line.push(it.str)
+        if (it.hasEOL) { lines.push(line); line = []; y = null }
+    }
+    lines.push(line)
+    const clean = t => norm(t.replace(BIDI, '')).replace(/\s+/g, ' ')
+    const fwd = clean(lines.map(l => l.join('')).join(' '))
+    const rev = clean(lines.map(l => [...l].reverse().join('')).join(' '))
+    const count = t => t.split(nq).length - 1
+    return count(rev) > count(fwd) ? rev : fwd
+}
+
+// display settings
+function fxlFilter() {
+    const g = S.gray ? 'grayscale(1) ' : '', c = `contrast(${S.contrast})`
+    if (S.theme === 'paper') return `${g}${c} sepia(.3) brightness(.915)`
+    if (cur?.fmt === 'CBZ') return `${g}${c} brightness(.62)`
+    if (S.theme === 'charcoal') return `${g}${c} invert(.86) sepia(.1)`
+    return `${g}${c} invert(1) brightness(.74)`
+}
+function bookCSS() {
+    const T = THEMES[S.theme]
+    const fam = { amiri: "'Amiri', serif", naskh: "'Naskh', serif", sans: 'system-ui, sans-serif' }[S.font]
+    const faces = fam ? `@font-face{font-family:'Amiri';src:url(${ROOT}fonts/Amiri-Regular.ttf)}@font-face{font-family:'Amiri';font-weight:700;src:url(${ROOT}fonts/Amiri-Bold.ttf)}
+        @font-face{font-family:'Naskh';src:url(${ROOT}fonts/NotoNaskhArabic-Regular.ttf)}@font-face{font-family:'Naskh';font-weight:700;src:url(${ROOT}fonts/NotoNaskhArabic-Bold.ttf)}` : ''
+    const stroke = [0, .25, .45, .7][S.bold]
+    const img = S.theme === 'paper' ? 'grayscale(1) contrast(1.05)' : 'grayscale(1) brightness(.72)'
+    return `@namespace epub "http://www.idpf.org/2007/ops";
+    ${faces}
+    html { color-scheme: ${S.theme === 'paper' ? 'light' : 'dark'}; background: ${T.bg} !important; color: ${T.fg} !important; font-size: ${S.size}% !important }
+    body { background: transparent !important; color: ${T.fg} !important; line-height: ${S.lh} !important; ${stroke ? `-webkit-text-stroke: ${stroke}px ${T.fg};` : ''} }
+    body * { color: inherit !important; background-color: transparent !important; border-color: ${T.mut} !important }
+    p, li, blockquote, dd, div, span { line-height: inherit !important }
+    ${fam ? `body, body *:not(code):not(pre) { font-family: ${fam} !important }` : ''}
+    p, li, blockquote, dd { text-align: ${S.justify ? 'justify' : 'start'}; -webkit-hyphens: auto; hyphens: auto; widows: 2; orphans: 2 }
+    [align="center"] { text-align: center } [align="left"] { text-align: left } [align="right"] { text-align: right }
+    a:link, a:visited { text-decoration: underline; text-decoration-thickness: 1px }
+    img, svg, video, image { filter: ${img} !important; ${S.theme === 'paper' ? 'mix-blend-mode: multiply;' : ''} }
+    ::selection { background: ${T.sel} }
+    pre { white-space: pre-wrap !important }
+    aside[epub|type~="footnote"], aside[epub|type~="endnote"], aside[epub|type~="note"], aside[epub|type~="rearnote"] { display: none }`
+}
+const partStyle = document.head.appendChild(document.createElement('style'))
+function applyRenderer() {
+    if (!view?.renderer) return
+    const r = view.renderer
+    if (isFXL) {
+        r.setAttribute('zoom', S.fit)
+        partStyle.textContent = `foliate-view::part(filter) { filter: ${fxlFilter()} }`
+    } else {
+        partStyle.textContent = ''
+        r.setAttribute('flow', 'paginated')
+        r.setAttribute('gap', { s: '4%', m: '7%', l: '11%' }[S.gap])
+        r.setAttribute('margin', { s: '26px', m: '40px', l: '60px' }[S.gap])
+        r.setAttribute('max-inline-size', '760px')
+        r.setAttribute('max-column-count', S.cols === 'one' ? '1' : '2')
+        r.setStyles?.(bookCSS())
+        redrawNotes()
+    }
+}
+
+function seg(key, opts, label, help = '') {
+    return `<div class="setting"><label>${label}</label><div class="seg" data-key="${key}">${opts.map(([v, t]) =>
+        `<button data-v="${v}" class="${String(S[key]) === String(v) ? 'on' : ''}">${t}</button>`).join('')}</div>${help ? `<small>${help}</small>` : ''}</div>`
+}
+function renderAa() {
+    const themeSeg = `<div class="setting"><label>الوضع</label><div class="seg" data-key="theme">${Object.entries(THEMES).map(([k, t]) =>
+        `<button data-v="${k}" class="theme-btn ${S.theme === k ? 'on' : ''}"><i style="background:${t.bg};color:${t.fg}">ب</i>${t.name}</button>`).join('')}</div>
+        <small>"حبر فحمي" و"أسود" يعكسان الصفحة كوضع القراءة الليلية في قارئات الحبر.</small></div>`
+    const ink = seg('grain', [[0, 'بلا'], [1, 'خفيف'], [2, 'متوسط'], [3, 'واضح']], 'ملمس الورق', 'حبيبات خفيفة فوق الصفحة تقلل لمعان الشاشة وتشبه ورق الحبر.')
+        + seg('flash', [[0, 'بلا'], [1, 'كل صفحة'], [3, 'كل 3'], [6, 'كل 6'], [10, 'كل 10']], 'وميض التحديث', 'يقلد وميض شاشة الحبر عند تحديث الصفحة. اتركه "بلا" للقراءة الليلية.')
+        + (A ? seg('vol', [[true, 'مفعّلة'], [false, 'معطلة']], 'أزرار الصوت لتقليب الصفحات', 'خفض الصوت: الصفحة التالية، رفع الصوت: السابقة.') : '')
+    let html
+    if (isFXL) {
+        html = themeSeg + `<div class="cols2"><div>
+            <div class="setting"><label>التباين: <b id="cv">${S.contrast.toFixed(2)}</b></label><input type="range" id="contrast" min="0.8" max="2" step="0.05" value="${S.contrast}">
+            <small>ارفعه لتغميق نص الكتب الباهتة أو الممسوحة ضوئيا (مثل gamma في KOReader).</small></div>
+            ${seg('gray', [[true, 'رمادي'], [false, 'ألوان']], 'الألوان', 'شاشات الحبر رمادية؛ الرمادي يريح العين ليلا.')}
+            ${seg('fit', [['fit-page', 'الصفحة كاملة'], ['fit-width', 'عرض الصفحة']], 'الملاءمة', 'في الوضع الأفقي تظهر صفحتان جنبا لجنب تلقائيا.')}
+            ${seg('pdir', [['rtl', 'من اليمين'], ['ltr', 'من اليسار']], 'اتجاه تقليب الصفحات')}
+            </div><div>${ink}</div></div>`
+    } else {
+        html = themeSeg + `<div class="cols2"><div>
+            ${seg('font', [['book', 'خط الكتاب'], ['amiri', 'أميري'], ['naskh', 'نسخ'], ['sans', 'بسيط']], 'الخط')}
+            <div class="setting"><label>حجم الخط: <b id="sv">${S.size}%</b></label><div class="row"><button data-size="-10">أ-</button>
+            <input type="range" id="size" min="70" max="240" step="5" value="${S.size}" class="grow"><button data-size="10">أ+</button></div></div>
+            ${seg('lh', [[1.4, 'متقارب'], [1.7, 'عادي'], [2, 'واسع'], [2.4, 'أوسع']], 'تباعد الأسطر')}
+            ${seg('gap', [['s', 'ضيقة'], ['m', 'متوسطة'], ['l', 'واسعة']], 'الهوامش')}
+            ${seg('bold', [[0, 'عادي'], [1, '+1'], [2, '+2'], [3, '+3']], 'تغميق الحروف', 'يزيد سماكة الحروف كخاصية embolden في قارئات الحبر.')}
+            ${seg('justify', [[true, 'ضبط الطرفين'], [false, 'محاذاة عادية']], 'المحاذاة')}
+            ${seg('cols', [['two', 'عمودان'], ['one', 'عمود واحد']], 'الوضع الأفقي')}
+            </div><div>${ink}</div></div>`
+    }
+    $('#aa-body').innerHTML = html
+}
+$('#aa-body').addEventListener('click', e => {
+    const sz = e.target.closest('[data-size]')
+    if (sz) { S.size = Math.min(240, Math.max(70, S.size + +sz.dataset.size)); return settingsChanged() }
+    const b = e.target.closest('.seg button'); if (!b) return
+    const key = b.closest('.seg').dataset.key
+    let v = b.dataset.v
+    v = v === 'true' ? true : v === 'false' ? false : isNaN(+v) ? v : +v
+    if (key === 'pdir') {
+        if (cur.dir === v && rtl === (v === 'rtl')) return
+        cur.dir = v; saveBooks(); const b2 = cur
+        closeSheets(); closeView(); openBook(b2); return
+    }
+    S[key] = v
+    settingsChanged()
+})
+$('#aa-body').addEventListener('input', e => {
+    if (e.target.id === 'contrast') { S.contrast = +e.target.value; $('#cv').textContent = S.contrast.toFixed(2) }
+    if (e.target.id === 'size') { S.size = +e.target.value; $('#sv').textContent = S.size + '%' }
+})
+$('#aa-body').addEventListener('change', e => { if (e.target.type === 'range') settingsChanged() })
+function settingsChanged() {
+    saveSettings(); applyTheme(); applyRenderer(); renderAa()
+    A?.setReading(!!view, S.vol)
+}
+// keep "pdir" segment showing the active direction
+Object.defineProperty(S, 'pdir', { get: () => rtl ? 'rtl' : 'ltr', enumerable: false })
+
+// ---------- native callbacks ----------
+window.app = {
+    onPicked(list) { addFiles(list || []) },
+    onFolder(uri) {
+        if (!folders.includes(uri)) { folders.push(uri); LS.set('folders', folders) }
+        toast('جار فحص المجلد…'); A.scanFolder(uri)
+    },
+    onScan(uri, list, error) {
+        if (error) return toast('تعذر فحص المجلد: ' + error, 4000)
+        const n = addFiles(list || [], { quiet: true })
+        if (!n) toast(`فُحص المجلد: ${list?.length ? 'لا كتب جديدة' : 'لا توجد كتب بصيغة مدعومة'}`)
+    },
+    onScanProgress(dirs, found) { $('#scan-text').textContent = `جار مسح التاب: ${dirs} مجلدا، وُجد ${booksWord(found)}` },
+    onDeviceScan(list, roots) {
+        scanning = false
+        $('#scanbar').classList.add('hidden')
+        const seen = new Set((list || []).map(f => f.uri))
+        let lost = 0
+        for (const b of books) {
+            if (!b.uri.startsWith('file://') || !(roots || []).some(r => decodeURI(b.uri).startsWith('file://' + r))) continue
+            const was = b.missing
+            b.missing = !seen.has(b.uri)
+            if (b.missing && !was) lost++
+        }
+        const n = addFiles(list || [], { quiet: true })
+        if (!n) { saveBooks(); renderLib(); toast(`انتهى المسح: ${list?.length ? 'لا كتب جديدة' : 'لم يُعثر على كتب'}${lost ? `، و${booksWord(lost)} لم يعد موجودا` : ''}`, 3500) }
+    },
+    resume() { if (pendingScan && A?.hasAllFiles()) { pendingScan = false; startScan(true) } },
+    onTextPicked(text) { restoreBackup(text) },
+    onSaved(ok) { toast(ok ? 'حُفظ الملف' : 'تعذر حفظ الملف') },
+    openExternal(f) {
+        if (!f?.uri) return
+        addFiles([f], { quiet: true })
+        const b = books.find(b => b.id === hid(f.uri)) || books.find(b => b.name === f.name && b.size === f.size)
+        if (b) { if (view) closeReader(); openBook(b) }
+    },
+    key(dir) { if (view && S.vol) { hideChrome(); step(dir === 'next') } },
+    back() {
+        if (!$('#modal').classList.contains('hidden')) { closeModal(); return true }
+        if (!$('#selbar').classList.contains('hidden')) { selCtx?.doc.getSelection()?.removeAllRanges(); hideSel(); return true }
+        if (view && anyOpen()) { closeSheets(); hideChrome(); return true }
+        if (view) { closeReader(); return true }
+        return false
+    },
+    pause() { saveBooks() },
+}
+window.addEventListener('pagehide', saveBooks)
+window.addEventListener('error', e => console.error(e.error || e.message))
+window.addEventListener('unhandledrejection', e => console.error(e.reason))
+
+// ---------- start ----------
+applyTheme()
+renderLib()
+const pending = A?.ready?.()
+if (pending) { try { window.app.openExternal(JSON.parse(pending)) } catch {} }
+else if (S.openLast) {
+    const last = books.filter(b => b.opened && !b.missing).sort((a, b) => b.opened - a.opened)[0]
+    if (last) openBook(last)
+}
+if (S.autoScan && A?.hasAllFiles?.()) startScan(false)
+metaQueue()
