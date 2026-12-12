@@ -4,7 +4,7 @@ import { Overlayer } from './foliate/overlayer.js'
 const $ = s => document.querySelector(s)
 const A = window.Android || null          // native bridge (absent in a desktop browser)
 const ROOT = new URL('./', location.href).href
-const VERSION = '1.1.3'
+const VERSION = '1.2.0'
 
 // ---------- storage ----------
 const LS = {
@@ -12,8 +12,10 @@ const LS = {
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)) } catch { toast('تعذر الحفظ: مساحة التخزين ممتلئة') } },
 }
 const DEFAULTS = { theme: 'paper', font: 'book', size: 110, lh: 1.7, gap: 'm', justify: true, bold: 0, cols: 'two',
-    grain: 1, flash: 0, contrast: 1.15, gray: true, fit: 'fit-page', vol: true, autoScan: true, openLast: false, light: null, rotLock: false }
+    grain: 1, flash: 0, contrast: 1.15, gray: true, vol: true, autoScan: true, openLast: false, light: null, rotLock: false,
+    align: 'justify', side: 6, vmar: 40, indent: 'book', pspace: 'book', flow: 'paginated', day: 'paper', night: 'charcoal', zoomMode: 'fit-page', spread: 'auto' }
 const S = { ...DEFAULTS, ...LS.get('settings', {}) }
+if (S.justify === false && !LS.get('settings', {}).align) S.align = 'start'
 let books = LS.get('books', [])
 let folders = LS.get('folders', [])
 const saveSettings = () => LS.set('settings', S)
@@ -22,10 +24,15 @@ let saveT
 const saveSoon = () => { clearTimeout(saveT); saveT = setTimeout(saveBooks, 800) }
 
 const THEMES = {
-    paper:    { bg: '#e9e7e0', fg: '#1c1b19', mut: '#5d5a53', hl: '#3c3a34', sel: 'rgba(60,58,52,.3)', name: 'ورق الحبر' },
+    paper:    { bg: '#e4e3de', fg: '#1f1e1c', mut: '#5e5c57', hl: '#3c3a34', sel: 'rgba(60,58,52,.3)', name: 'ورق الحبر', day: true },
+    sepia:    { bg: '#e9dfc9', fg: '#3a2f22', mut: '#7a6a55', hl: '#5a4630', sel: 'rgba(90,70,48,.3)', name: 'سيبيا', day: true },
     charcoal: { bg: '#252420', fg: '#d2cdc2', mut: '#8f8a80', hl: '#e6e0d2', sel: 'rgba(220,214,200,.3)', name: 'حبر فحمي' },
     black:    { bg: '#000000', fg: '#bdbdbd', mut: '#7a7a7a', hl: '#d6d6d6', sel: 'rgba(200,200,200,.3)', name: 'أسود' },
+    twilight: { bg: '#2b2f37', fg: '#c9ccd3', mut: '#878c97', hl: '#dfe3ea', sel: 'rgba(200,205,215,.3)', name: 'الشفق' },
+    console:  { bg: '#0d110d', fg: '#8fb08a', mut: '#5b7257', hl: '#8fb08a', sel: 'rgba(143,176,138,.3)', name: 'كونسول' },
 }
+const isDay = t => !!THEMES[t]?.day
+if (!THEMES[S.theme]) S.theme = 'paper'
 
 // ---------- covers (IndexedDB) ----------
 const idb = new Promise((res, rej) => {
@@ -75,7 +82,7 @@ const copyText = t => { if (A) A.copy(t); else navigator.clipboard?.writeText(t)
 // ---------- theme / chrome ----------
 function applyTheme() {
     document.documentElement.dataset.theme = S.theme
-    const op = [0, .10, .18, .28][S.grain] * (S.theme === 'paper' ? 1 : .55)
+    const op = [0, .10, .18, .28][S.grain] * (isDay(S.theme) ? 1 : .55)
     $('#grain').style.opacity = op
     A?.setBg(THEMES[S.theme].bg)
 }
@@ -86,7 +93,7 @@ async function loadFile(b) {
     if (memFiles.has(b.id)) return memFiles.get(b.id)
     if (!A) throw new Error('الملف غير متاح في هذه الجلسة، أضفه من جديد')
     const res = await fetch(`/book/${b64u(b.uri)}`)
-    if (res.status === 404) throw new Error('الملف غير موجود: ربما نُقل أو حُذف من التاب، أو سُحبت صلاحية الوصول إليه')
+    if (res.status === 404) throw new Error('الملف غير موجود: ربما نُقل أو حُذف من الجهاز، أو سُحبت صلاحية الوصول إليه')
     if (!res.ok) throw new Error('تعذر قراءة الملف (' + res.status + ')')
     const blob = await res.blob()
     if (!blob.size) throw new Error('الملف فارغ')
@@ -293,6 +300,15 @@ function renderTabs() {
         <button class="flat" data-sm="rename" style="min-height:36px">إعادة تسمية</button><button class="flat" data-sm="del" style="min-height:36px">حذف الرف</button>`
 }
 
+// the folder a book came from, for "sort by folder"
+function folderOf(b) {
+    if (!b.path) return { key: '~manual', name: b.uri.startsWith('file:') ? 'ملفات مفتوحة من تطبيقات أخرى' : 'كتب أضفتها بنفسك', sub: '' }
+    const dir = b.path.replace(/\/[^/]*$/, '')
+    const rel = dir.replace(/^\/storage\/emulated\/\d+/, '').replace(/^\/storage\/[^/]+/, m => m === '/storage/emulated' ? '' : '')
+    const parts = rel.split('/').filter(Boolean)
+    return { key: dir, name: parts.at(-1) || 'الذاكرة الرئيسية', sub: parts.length > 1 ? parts.join(' / ') : '' }
+}
+
 function renderLib() {
     renderToday(); renderTabs()
     const q = norm(lib.q.trim())
@@ -305,19 +321,29 @@ function renderLib() {
         author: (a, b) => (a.author || 'ي').localeCompare(b.author || 'ي', 'ar') || a.title.localeCompare(b.title, 'ar'),
         progress: (a, b) => (b.frac || 0) - (a.frac || 0),
         size: (a, b) => b.size - a.size,
+        folder: (a, b) => a.title.localeCompare(b.title, 'ar'),
     }[$('#lib-sort').value]
     list.sort(by)
     renderHero(); renderShelf()
     const grid = $('#grid')
-    grid.className = lib.view
-    grid.innerHTML = list.map(cardHTML).join('')
+    if ($('#lib-sort').value === 'folder' && list.length) {
+        const groups = new Map()
+        for (const b of list) { const f = folderOf(b); if (!groups.has(f.key)) groups.set(f.key, { ...f, books: [] }); groups.get(f.key).books.push(b) }
+        const sorted = [...groups.values()].sort((a, b) => a.name.localeCompare(b.name, 'ar'))
+        grid.className = 'groups'
+        grid.innerHTML = sorted.map(g => `<section class="fgroup"><h3 class="sec-title">${esc(g.name)} <small>${booksWord(g.books.length)}</small></h3>
+            ${g.sub ? `<div class="fpath">${esc(g.sub)}</div>` : ''}<div class="cards ${lib.view}">${g.books.map(cardHTML).join('')}</div></section>`).join('')
+    } else {
+        grid.className = 'cards ' + lib.view
+        grid.innerHTML = list.map(cardHTML).join('')
+    }
     fillCovers(grid)
     $('#btn-view').innerHTML = `<svg class="i"><use href="#i-${lib.view === 'grid' ? 'list' : 'grid'}"/></svg>`
     const empty = $('#lib-empty')
     empty.classList.toggle('hidden', list.length > 0)
     if (!books.length) empty.innerHTML = `<h2>مكتبتك تنتظر كتبها</h2>
-        امسح التاب ليجد القارئ كل كتب PDF وEPUB وMOBI وAZW3 وFB2 وCBZ وTXT، أو أضف كتبا بعينها.
-        <div class="acts"><button class="solid" data-empty="scan"><svg class="i"><use href="#i-scan"/></svg>مسح التاب</button><button data-empty="add"><svg class="i"><use href="#i-plus"/></svg>إضافة كتب</button></div>`
+        امسح الجهاز ليجد القارئ كل كتب PDF وEPUB وMOBI وAZW3 وFB2 وCBZ وTXT، أو أضف كتبا بعينها.
+        <div class="acts"><button class="solid" data-empty="scan"><svg class="i"><use href="#i-scan"/></svg>مسح الجهاز</button><button data-empty="add"><svg class="i"><use href="#i-plus"/></svg>إضافة كتب</button></div>`
     else empty.innerHTML = q ? `<h2>لا نتائج</h2>لا يوجد كتاب يطابق «${esc(lib.q)}».` : `<h2>لا كتب هنا بعد</h2>${shelves.some(s => s.id === lib.tab) ? 'أضف كتبا إلى هذا الرف من قائمة الكتاب: زر النقاط الثلاث ثم "إضافة إلى رف".' : 'اختر تبويبا آخر.'}`
 }
 
@@ -401,7 +427,7 @@ function bookMenu(b) {
         ${row('done', 'check', isDone(b) ? 'تعليم كغير مقروء' : 'تعليم كمقروء')}
         ${b.notes.length || b.marks.length ? row('export', 'export', 'تصدير التظليل والعلامات', `${b.notes.length + b.marks.length}`) : ''}
         ${fxl ? row('dir', 'swap', 'اتجاه الصفحات', b.dir === 'ltr' ? 'من اليسار' : b.dir === 'rtl' ? 'من اليمين' : 'تلقائي') : ''}
-        ${row('hide', 'hide', 'إزالة من المكتبة', 'الملف يبقى في التاب')}
+        ${row('hide', 'hide', 'إزالة من المكتبة', 'الملف يبقى في الجهاز')}
         <dl class="info"><dt>الصيغة</dt><dd>${b.fmt}، ${fmtSize(b.size)}</dd><dt>الملف</dt><dd><bdi dir="ltr">${esc(b.path || b.name)}</bdi></dd>
         <dt>أضيف</dt><dd>${fmtDate(b.added)}</dd><dt>آخر قراءة</dt><dd>${fmtDate(b.opened)}</dd>
         ${b.time > 60000 ? `<dt>وقت القراءة</dt><dd>${fmtMin(b.time)}</dd>` : ''}${b.err ? `<dt>آخر خطأ</dt><dd>${esc(b.err)}</dd>` : ''}</dl>`, box => {
@@ -416,7 +442,7 @@ function bookMenu(b) {
             if (a === 'done') { const d = isDone(b); b.finished = !d; if (d && b.frac >= .985) b.frac = .98; saveBooks(); closeModal(); renderLib() }
             if (a === 'export') exportNotes(b)
             if (a === 'dir') { b.dir = !b.dir ? 'rtl' : b.dir === 'rtl' ? 'ltr' : undefined; saveBooks(); bookMenu(b) }
-            if (a === 'hide') confirmBox('إزالة الكتاب من المكتبة؟', 'لن يُحذف الملف من التاب، ولن يعيده المسح. يمكنك استعادته من الإعدادات.', 'إزالة', () => {
+            if (a === 'hide') confirmBox('إزالة الكتاب من المكتبة؟', 'لن يُحذف الملف من الجهاز، ولن يعيده المسح. يمكنك استعادته من الإعدادات.', 'إزالة', () => {
                 books = books.filter(x => x.id !== b.id); hiddenIds.push(b.id); LS.set('hidden', hiddenIds)
                 hiddenBooks.push({ id: b.id, uri: b.uri, name: b.name, size: b.size, path: b.path }); LS.set('hiddenBooks', hiddenBooks)
                 saveBooks(); coverDel(b.id); renderLib(); toast('أزيل من المكتبة')
@@ -458,11 +484,11 @@ function startScan(userAsked) {
     if (!A) { if (userAsked) addFilesClick(); return }
     if (!A.hasAllFiles()) {
         if (!userAsked) return
-        return confirmBox('السماح بالوصول إلى الملفات', 'ليجد القارئ كل الكتب في التاب يحتاج صلاحية "الوصول إلى كل الملفات". سيفتح أندرويد صفحة الإعدادات: فعّل الصلاحية ثم ارجع للتطبيق وسيبدأ المسح وحده. القارئ لا يرسل أي ملف خارج التاب.', 'فتح الإعدادات', () => { pendingScan = true; A.requestAllFiles() })
+        return confirmBox('السماح بالوصول إلى الملفات', 'ليجد القارئ كل الكتب في الجهاز يحتاج صلاحية "الوصول إلى كل الملفات". سيفتح أندرويد صفحة الإعدادات: فعّل الصلاحية ثم ارجع للتطبيق وسيبدأ المسح وحده. القارئ لا يرسل أي ملف خارج الجهاز.', 'فتح الإعدادات', () => { pendingScan = true; A.requestAllFiles() })
     }
     if (scanning) return
     scanning = true
-    $('#scanbar').classList.remove('hidden'); $('#scan-text').textContent = 'جار مسح التاب'
+    $('#scanbar').classList.remove('hidden'); $('#scan-text').textContent = 'جار مسح الجهاز'
     A.scanDevice()
 }
 let pendingScan = false
@@ -482,7 +508,13 @@ $('#file-input').addEventListener('change', e => {
     addFiles(list)
     e.target.value = ''
 })
-$('#btn-theme-lib').onclick = () => { const k = Object.keys(THEMES); S.theme = k[(k.indexOf(S.theme) + 1) % k.length]; saveSettings(); applyTheme(); toast(THEMES[S.theme].name) }
+function toggleDayNight() {
+    if (isDay(S.theme)) { S.day = S.theme; S.theme = S.night } else { S.night = S.theme; S.theme = S.day }
+    saveSettings(); applyTheme(); applyRenderer()
+    if (!$('#sh-aa').classList.contains('hidden')) renderAa()
+    toast(THEMES[S.theme].name)
+}
+$('#btn-theme-lib').onclick = toggleDayNight
 
 // app settings
 const switchRow = (key, label, help) => `<div class="switch ${S[key] ? 'on' : ''}" data-sw="${key}"><div class="grow">${label}${help ? `<small>${help}</small>` : ''}</div><i></i></div>`
@@ -490,9 +522,9 @@ function appSettings() {
     const missing = books.filter(b => b.missing).length
     modal(`<h3>الإعدادات</h3>
         <div class="group-title">المكتبة</div>
-        ${A ? switchRow('autoScan', 'مسح التاب عند كل تشغيل', 'يجد الكتب الجديدة وحده ويعلّم المحذوفة "مفقود".') : ''}
+        ${A ? switchRow('autoScan', 'مسح الجهاز عند كل تشغيل', 'يجد الكتب الجديدة وحده ويعلّم المحذوفة "مفقود".') : ''}
         ${switchRow('openLast', 'فتح آخر كتاب عند تشغيل التطبيق', 'يبدأ مباشرة من الصفحة التي توقفت عندها.')}
-        <button class="act" data-a="scan"><svg class="i"><use href="#i-scan"/></svg>مسح التاب الآن</button>
+        <button class="act" data-a="scan"><svg class="i"><use href="#i-scan"/></svg>مسح الجهاز الآن</button>
         ${A ? '<button class="act" data-a="folder"><svg class="i"><use href="#i-plus"/></svg>إضافة مجلد بعينه<small>من بطاقة ذاكرة أو تخزين سحابي</small></button>' : ''}
         ${missing ? `<button class="act" data-a="missing"><svg class="i"><use href="#i-close"/></svg>إزالة الكتب المفقودة<small>${missing}</small></button>` : ''}
         ${hiddenBooks.length ? `<button class="act" data-a="unhide"><svg class="i"><use href="#i-restart"/></svg>استعادة الكتب المزالة<small>${hiddenBooks.length}</small></button>` : ''}
@@ -574,7 +606,7 @@ async function openBook(b) {
     clearInterval(clockT)
     let book
     try {
-        stage = 'قراءة الملف من التاب'
+        stage = 'قراءة الملف من الجهاز'
         cur0 = b
         book = await bookFromRecord(b)
     } catch (e) {
@@ -597,9 +629,11 @@ async function openBook(b) {
         const guess = isAr(langStr(book.metadata?.title)) || isAr(b.name) || /^ar/.test(langStr(book.metadata?.language)) ? 'rtl' : 'ltr'
         book.dir = b.dir || guess
         rtl = book.dir === 'rtl'
+        if (S.spread === 'single') book.rendition = { ...(book.rendition || {}), spread: 'none' }
     }
     // the reader is shown (under the busy cover) before layout, so the page has a real size to paginate into
     $('#library').classList.add('hidden'); $('#reader').classList.remove('hidden')
+    appliedScale = 0; scrollBound = false; edge = 'top'
     view = document.createElement('foliate-view')
     $('#view-wrap').append(view)
     try {
@@ -662,17 +696,34 @@ function bindView() {
 }
 
 const hasSel = doc => { const s = doc?.getSelection?.(); return !!s && !s.isCollapsed }
-let tx = 0, ty = 0, tt = 0
+let tx = 0, ty = 0, tt = 0, pinch = null
+const dist = ts => Math.hypot(ts[0].clientX - ts[1].clientX, ts[0].clientY - ts[1].clientY)
 function touch(e, doc) {
     const t = e.changedTouches?.[0]
     if (!t) return
+    // two fingers on a PDF or comic page: pinch to zoom (previewed live, rendered sharp on release)
+    if (isFXL && e.touches?.length === 2) {
+        if (!pinch) pinch = { d0: dist(e.touches), z0: curScale() }
+        const r = Math.min(4, Math.max(.5, dist(e.touches) / pinch.d0))
+        view.renderer.style.transform = `scale(${r})`; pinch.r = r
+        if (e.cancelable) e.preventDefault()
+        return
+    }
+    if (pinch && (e.type === 'touchend' || e.type === 'touchcancel')) {
+        const z = pinch.z0 * (pinch.r || 1)
+        view.renderer.style.transform = ''
+        pinch = null; swipeAt = Date.now()
+        setZoom({ mode: 'custom', zoom: z / fitScale() })
+        return
+    }
     if (e.type === 'touchstart') { tx = t.clientX; ty = t.clientY; tt = Date.now(); return }
     const dx = t.clientX - tx, dy = t.clientY - ty
     if (e.type === 'touchmove') {
-        if (!isFXL && e.touches.length === 1 && Math.abs(dx) > Math.abs(dy) && !hasSel(doc) && e.cancelable) e.preventDefault()
+        if (!isFXL && S.flow !== 'scrolled' && e.touches.length === 1 && Math.abs(dx) > Math.abs(dy) && !hasSel(doc) && e.cancelable) e.preventDefault()
         return
     }
-    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5 && Date.now() - tt < 900 && !hasSel(doc)) {
+    const pannable = isFXL && view.renderer.scrollWidth > view.renderer.clientWidth + 4 && !zoomCfg().lock
+    if (!pannable && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5 && Date.now() - tt < 900 && !hasSel(doc)) {
         swipeAt = Date.now()
         turn(dx > 0 ? 'left' : 'right')
     }
@@ -716,6 +767,14 @@ function turn(side) {
     step(forward)
 }
 function step(forward) {
+    if (isFXL && view) {
+        const el = view.renderer, room = el.scrollHeight - el.clientHeight
+        if (room > 8) {
+            if (forward && el.scrollTop < room - 8) { el.scrollTop = Math.min(room, el.scrollTop + el.clientHeight * .9); return }
+            if (!forward && el.scrollTop > 8) { el.scrollTop = Math.max(0, el.scrollTop - el.clientHeight * .9); return }
+        }
+        edge = forward ? 'top' : 'bottom'
+    }
     flashTick()
     return forward ? view.next() : view.prev()
 }
@@ -739,7 +798,7 @@ function onRelocate(e) {
     lastLoc = d
     cur.frac = d.fraction ?? cur.frac
     cur.loc = d.cfi
-    if (isFXL) { cur.page = (view.renderer.index ?? 0) + 1; cur.total = view.book.sections.length }
+    if (isFXL) { cur.page = (view.renderer.index ?? 0) + 1; cur.total = view.book.sections.length; fxlAfterTurn() }
     cur.opened = Date.now()
     const now = Date.now(), gap = now - lastTurn
     if (lastTurn && gap < 300000) { cur.time = (cur.time || 0) + gap; if (day.d !== today()) day = { d: today(), ms: 0 }; day.ms += gap }
@@ -804,6 +863,7 @@ $('#r-back').onclick = closeReader
 $('#r-toc').onclick = () => { openSheet('#sh-nav'); navTab('toc') }
 $('#r-search').onclick = () => { openSheet('#sh-search'); setTimeout(() => $('#q').focus(), 50) }
 $('#r-aa').onclick = () => { openSheet('#sh-aa'); renderAa() }
+$('#r-night').onclick = toggleDayNight
 $('#r-mark').onclick = toggleMark
 $('#r-light').onclick = () => {
     const p = $('#lightpop'); p.classList.toggle('hidden')
@@ -1019,107 +1079,264 @@ async function pdfPageText(page, nq) {
 
 // display settings
 function fxlFilter() {
-    const g = S.gray ? 'grayscale(1) ' : '', c = `contrast(${S.contrast})`
-    if (S.theme === 'paper') return `${g}${c} sepia(.3) brightness(.915)`
+    const g = S.gray ? 'grayscale(1) ' : '', c = `contrast(${S.contrast})`, t = S.theme
+    if (t === 'paper') return `${g}${c} sepia(.3) brightness(.895)`
+    if (t === 'sepia') return `${g}${c} sepia(.7) brightness(.92)`
     if (cur?.fmt === 'CBZ') return `${g}${c} brightness(.62)`
-    if (S.theme === 'charcoal') return `${g}${c} invert(.86) sepia(.1)`
+    if (t === 'charcoal') return `${g}${c} invert(.86) sepia(.1)`
+    if (t === 'twilight') return `${g}${c} invert(.83) sepia(.25) hue-rotate(185deg) saturate(.7)`
+    if (t === 'console') return `${g}${c} invert(1) brightness(.72) sepia(1) hue-rotate(50deg) saturate(.6)`
     return `${g}${c} invert(1) brightness(.74)`
 }
 function bookCSS() {
-    const T = THEMES[S.theme]
+    const T = THEMES[S.theme], day = isDay(S.theme)
     const fam = { amiri: "'Amiri', serif", naskh: "'Naskh', serif", sans: 'system-ui, sans-serif' }[S.font]
     const faces = fam ? `@font-face{font-family:'Amiri';src:url(${ROOT}fonts/Amiri-Regular.ttf)}@font-face{font-family:'Amiri';font-weight:700;src:url(${ROOT}fonts/Amiri-Bold.ttf)}
         @font-face{font-family:'Naskh';src:url(${ROOT}fonts/NotoNaskhArabic-Regular.ttf)}@font-face{font-family:'Naskh';font-weight:700;src:url(${ROOT}fonts/NotoNaskhArabic-Bold.ttf)}` : ''
     const stroke = [0, .25, .45, .7][S.bold]
-    const img = S.theme === 'paper' ? 'grayscale(1) contrast(1.05)' : 'grayscale(1) brightness(.72)'
+    const img = day ? 'grayscale(1) contrast(1.05)' : 'grayscale(1) brightness(.72)'
+    const indent = { none: 'text-indent: 0 !important;', indent: 'text-indent: 1.6em !important;' }[S.indent] || ''
+    const space = { 0: 'margin-block: 0 !important;', s: 'margin-block: 0 .5em !important;', l: 'margin-block: 0 1.1em !important;' }[S.pspace] || ''
     return `@namespace epub "http://www.idpf.org/2007/ops";
     ${faces}
-    html { color-scheme: ${S.theme === 'paper' ? 'light' : 'dark'}; background: ${T.bg} !important; color: ${T.fg} !important; font-size: ${S.size}% !important }
+    html { color-scheme: ${day ? 'light' : 'dark'}; background: ${T.bg} !important; color: ${T.fg} !important; font-size: ${S.size}% !important }
     body { background: transparent !important; color: ${T.fg} !important; line-height: ${S.lh} !important; ${stroke ? `-webkit-text-stroke: ${stroke}px ${T.fg};` : ''} }
     body * { color: inherit !important; background-color: transparent !important; border-color: ${T.mut} !important }
     p, li, blockquote, dd, div, span { line-height: inherit !important }
     ${fam ? `body, body *:not(code):not(pre) { font-family: ${fam} !important }` : ''}
-    p, li, blockquote, dd { text-align: ${S.justify ? 'justify' : 'start'}; -webkit-hyphens: auto; hyphens: auto; widows: 2; orphans: 2 }
-    [align="center"] { text-align: center } [align="left"] { text-align: left } [align="right"] { text-align: right }
+    p, li, blockquote, dd { text-align: ${S.align} !important; -webkit-hyphens: auto; hyphens: auto; widows: 2; orphans: 2 }
+    p { ${indent} ${space} }
     a:link, a:visited { text-decoration: underline; text-decoration-thickness: 1px }
-    img, svg, video, image { filter: ${img} !important; ${S.theme === 'paper' ? 'mix-blend-mode: multiply;' : ''} }
+    img, svg, video, image { filter: ${img} !important; ${day ? 'mix-blend-mode: multiply;' : ''} }
     ::selection { background: ${T.sel} }
     pre { white-space: pre-wrap !important }
     aside[epub|type~="footnote"], aside[epub|type~="endnote"], aside[epub|type~="note"], aside[epub|type~="rearnote"] { display: none }`
 }
+
+// ---- zoom for PDF and comics (ReadEra / Moon+ style): fit page, fit width, crop margins, free zoom, locked alignment
+let edge = 'top', appliedScale = 0, scrollBound = false
+const zoomCfg = () => (cur.z ||= { mode: S.zoomMode, zoom: 1.5, lock: false, left: null })
+function pageDocs() {
+    return (view?.renderer?.getContents?.() || []).filter(c => c.doc?.querySelector?.('meta[name="viewport"], img'))
+}
+function pageSize() {
+    const doc = pageDocs()[0]?.doc
+    const m = doc?.querySelector('meta[name="viewport"]')?.getAttribute('content') || ''
+    const w = +(m.match(/width=([\d.]+)/) || [])[1], h = +(m.match(/height=([\d.]+)/) || [])[1]
+    if (w && h) return { w, h }
+    const img = doc?.querySelector('img')
+    return img?.naturalWidth ? { w: img.naturalWidth, h: img.naturalHeight } : null
+}
+const twoUp = () => { const el = view.renderer; return el.clientWidth > el.clientHeight && S.spread !== 'single' && pageDocs().length > 1 }
+function fitScale(width) {
+    const p = pageSize(), el = view.renderer
+    if (!p) return 1
+    const n = twoUp() ? 2 : 1
+    return width ? el.clientWidth / (p.w * n) : Math.min(el.clientWidth / (p.w * n), el.clientHeight / p.h)
+}
+function curScale() {
+    const z = zoomCfg()
+    if (z.mode === 'fit-page') return fitScale()
+    if (z.mode === 'fit-width') return fitScale(true)
+    return appliedScale || fitScale()
+}
+function setScale(sc) {
+    if (appliedScale && Math.abs(appliedScale - sc) / sc < .01) return
+    appliedScale = sc
+    view.renderer.setAttribute('zoom', String(sc))
+}
+function setZoom(patch) {
+    const z = Object.assign(zoomCfg(), patch)
+    if (z.mode === 'custom') z.zoom = Math.min(4, Math.max(1, z.zoom))
+    saveBooks(); applyZoom()
+    if (!$('#sh-aa').classList.contains('hidden')) renderAa()
+}
+function applyZoom() {
+    const el = view.renderer, z = zoomCfg()
+    el.setAttribute('dir', 'ltr')   // page order is placed by the book's direction; the host must not mirror it
+    if (!scrollBound) {
+        scrollBound = true
+        let st
+        el.addEventListener('scroll', () => { clearTimeout(st); st = setTimeout(() => {
+            const room = el.scrollWidth - el.clientWidth
+            if (room > 4 && !zoomCfg().lock) zoomCfg().left = el.scrollLeft / room
+        }, 200) }, { passive: true })
+    }
+    el.style.overflowX = z.lock ? 'hidden' : ''
+    if (z.mode === 'fit-page' || z.mode === 'fit-width') { appliedScale = 0; el.setAttribute('zoom', z.mode) }
+    else if (z.mode === 'custom') setScale(fitScale() * z.zoom)
+    else if (z.mode === 'crop') cropNow().then(c => { if (c) el.scrollTop = Math.max(0, c.box.t * c.p.h * c.sc - 8) })
+}
+// bounding box of the ink on the current page, as fractions of the page
+async function contentBox() {
+    const shown = c => { const fe = c.doc?.defaultView?.frameElement; return fe && fe.style.display !== 'none' && fe.parentElement?.style.display !== 'none' }
+    for (let i = 0; i < 25; i++) {
+        const c = pageDocs().find(shown)
+        const src = c?.doc?.querySelector('canvas') || c?.doc?.querySelector('img')
+        const w0 = src?.width || src?.naturalWidth, h0 = src?.height || src?.naturalHeight
+        if (src && w0 > 10 && (src.tagName !== 'IMG' || src.complete)) {
+            const W = 200, H = Math.max(1, Math.round(W * h0 / w0))
+            const cv = document.createElement('canvas'); cv.width = W; cv.height = H
+            const ctx = cv.getContext('2d', { willReadFrequently: true })
+            ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H); ctx.drawImage(src, 0, 0, W, H)
+            const d = ctx.getImageData(0, 0, W, H).data
+            const col = new Uint16Array(W), row = new Uint16Array(H)
+            for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+                const k = (y * W + x) * 4
+                if (d[k] * .3 + d[k + 1] * .59 + d[k + 2] * .11 < 190) { col[x]++; row[y]++ }
+            }
+            const first = a => a.findIndex(v => v > 1)
+            const last = a => { for (let j = a.length - 1; j >= 0; j--) if (a[j] > 1) return j; return -1 }
+            const l = first(col), r = last(col), t = first(row), b = last(row)
+            if (l < 0 || r - l < W * .2) return null
+            const pad = .015
+            return { l: Math.max(0, l / W - pad), r: Math.min(1, (r + 1) / W + pad), t: Math.max(0, t / H - pad), b: Math.min(1, (b + 1) / H + pad) }
+        }
+        await new Promise(res => setTimeout(res, 120))
+    }
+    return null
+}
+async function cropNow() {
+    const el = view.renderer
+    if (twoUp()) { appliedScale = 0; el.setAttribute('zoom', 'fit-page'); return null }
+    const box = await contentBox(), p = pageSize()
+    if (!box || !p) { appliedScale = 0; el.setAttribute('zoom', 'fit-width'); return null }
+    const bw = (box.r - box.l) * p.w
+    const sc = Math.min(4, Math.max(fitScale(), el.clientWidth / bw))
+    setScale(sc)
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+    el.scrollLeft = Math.max(0, box.l * p.w * sc - Math.max(0, (el.clientWidth - bw * sc) / 2))
+    return { box, p, sc }
+}
+function fxlAfterTurn() {
+    const z = zoomCfg(), goingBack = edge === 'bottom'
+    edge = 'top'
+    requestAnimationFrame(async () => {
+        if (!view) return
+        const el = view.renderer
+        let crop = null
+        if (z.mode === 'crop') crop = await cropNow()
+        else if (z.mode === 'custom') setScale(fitScale() * z.zoom)
+        await new Promise(r => requestAnimationFrame(r))
+        const roomX = el.scrollWidth - el.clientWidth
+        if (roomX > 4 && !crop) el.scrollLeft = z.left != null ? z.left * roomX : roomX / 2
+        el.scrollTop = goingBack ? el.scrollHeight : crop ? Math.max(0, crop.box.t * crop.p.h * crop.sc - 8) : 0
+    })
+}
+
 const partStyle = document.head.appendChild(document.createElement('style'))
+let applyT
 function applyRenderer() {
     if (!view?.renderer) return
     const r = view.renderer
     if (isFXL) {
-        r.setAttribute('zoom', S.fit)
         partStyle.textContent = `foliate-view::part(filter) { filter: ${fxlFilter()} }`
+        applyZoom()
     } else {
         partStyle.textContent = ''
-        r.setAttribute('flow', 'paginated')
-        r.setAttribute('gap', { s: '4%', m: '7%', l: '11%' }[S.gap])
-        r.setAttribute('margin', { s: '26px', m: '40px', l: '60px' }[S.gap])
-        r.setAttribute('max-inline-size', '760px')
+        r.setAttribute('flow', S.flow)
+        r.setAttribute('gap', S.side + '%')
+        r.setAttribute('margin', S.vmar + 'px')
+        r.setAttribute('max-inline-size', '820px')
         r.setAttribute('max-column-count', S.cols === 'one' ? '1' : '2')
         r.setStyles?.(bookCSS())
         redrawNotes()
     }
 }
+// sliders apply while dragging, at most every 120 ms
+const applySoon = () => { clearTimeout(applyT); applyT = setTimeout(() => { applyTheme(); applyRenderer() }, 120) }
 
-function seg(key, opts, label, help = '') {
+function seg(key, opts, label, help = '', val = S[key]) {
     return `<div class="setting"><label>${label}</label><div class="seg" data-key="${key}">${opts.map(([v, t]) =>
-        `<button data-v="${v}" class="${String(S[key]) === String(v) ? 'on' : ''}">${t}</button>`).join('')}</div>${help ? `<small>${help}</small>` : ''}</div>`
+        `<button data-v="${v}" class="${String(val) === String(v) ? 'on' : ''}">${t}</button>`).join('')}</div>${help ? `<small>${help}</small>` : ''}</div>`
 }
+const slider = (id, label, val, min, max, stepV, shown, help = '') => `<div class="setting"><label>${label}: <b id="${id}-v">${shown}</b></label>
+    <div class="row"><button class="flat" data-nudge="${id}" data-d="-1" aria-label="أقل">−</button><input type="range" id="${id}" min="${min}" max="${max}" step="${stepV}" value="${val}" class="grow"><button class="flat" data-nudge="${id}" data-d="1" aria-label="أكثر">+</button></div>${help ? `<small>${help}</small>` : ''}</div>`
+let aaTab = { fxl: 'zoom', flow: 'text' }
 function renderAa() {
-    const themeSeg = `<div class="setting"><label>الوضع</label><div class="seg" data-key="theme">${Object.entries(THEMES).map(([k, t]) =>
-        `<button data-v="${k}" class="theme-btn ${S.theme === k ? 'on' : ''}"><i style="background:${t.bg};color:${t.fg}">ب</i>${t.name}</button>`).join('')}</div>
-        <small>"حبر فحمي" و"أسود" يعكسان الصفحة كوضع القراءة الليلية في قارئات الحبر.</small></div>`
-    const ink = seg('grain', [[0, 'بلا'], [1, 'خفيف'], [2, 'متوسط'], [3, 'واضح']], 'ملمس الورق', 'حبيبات خفيفة فوق الصفحة تقلل لمعان الشاشة وتشبه ورق الحبر.')
-        + seg('flash', [[0, 'بلا'], [1, 'كل صفحة'], [3, 'كل 3'], [6, 'كل 6'], [10, 'كل 10']], 'وميض التحديث', 'يقلد وميض شاشة الحبر عند تحديث الصفحة. اتركه "بلا" للقراءة الليلية.')
-        + (A ? seg('vol', [[true, 'مفعّلة'], [false, 'معطلة']], 'أزرار الصوت لتقليب الصفحات', 'خفض الصوت: الصفحة التالية، رفع الصوت: السابقة.') : '')
-    let html
-    if (isFXL) {
-        html = themeSeg + `<div class="cols2"><div>
-            <div class="setting"><label>التباين: <b id="cv">${S.contrast.toFixed(2)}</b></label><input type="range" id="contrast" min="0.8" max="2" step="0.05" value="${S.contrast}">
-            <small>ارفعه لتغميق نص الكتب الباهتة أو الممسوحة ضوئيا (مثل gamma في KOReader).</small></div>
-            ${seg('gray', [[true, 'رمادي'], [false, 'ألوان']], 'الألوان', 'شاشات الحبر رمادية؛ الرمادي يريح العين ليلا.')}
-            ${seg('fit', [['fit-page', 'الصفحة كاملة'], ['fit-width', 'عرض الصفحة']], 'الملاءمة', 'في الوضع الأفقي تظهر صفحتان جنبا لجنب تلقائيا.')}
-            ${seg('pdir', [['rtl', 'من اليمين'], ['ltr', 'من اليسار']], 'اتجاه تقليب الصفحات')}
-            </div><div>${ink}</div></div>`
+    const kind = isFXL ? 'fxl' : 'flow'
+    const tabs = isFXL ? [['zoom', 'التكبير'], ['page', 'الصفحة'], ['look', 'الألوان']] : [['text', 'النص'], ['page', 'الصفحة'], ['look', 'الألوان']]
+    $('#aa-tabs').innerHTML = tabs.map(([k, t]) => `<button data-aatab="${k}" class="${aaTab[kind] === k ? 'on' : ''}">${t}</button>`).join('')
+    const tab = aaTab[kind]
+    let html = ''
+    if (tab === 'look') {
+        html = `<div class="setting"><label>نمط القراءة</label><div class="seg" data-key="theme">${Object.entries(THEMES).map(([k, t]) =>
+            `<button data-v="${k}" class="theme-btn ${S.theme === k ? 'on' : ''}"><i style="background:${t.bg};color:${t.fg}">ب</i>${t.name}</button>`).join('')}</div>
+            <small>زر القمر في الشريط العلوي يبدّل بين آخر نمط نهاري وآخر نمط ليلي.</small></div>
+            <div class="cols2"><div>${seg('grain', [[0, 'بلا'], [1, 'خفيف'], [2, 'متوسط'], [3, 'واضح']], 'ملمس الورق')}
+            ${seg('flash', [[0, 'بلا'], [1, 'كل صفحة'], [3, 'كل 3'], [6, 'كل 6'], [10, 'كل 10']], 'وميض التحديث', 'يقلد وميض شاشة الحبر. اتركه "بلا" ليلا.')}</div>
+            <div>${A ? seg('vol', [[true, 'مفعّلة'], [false, 'معطلة']], 'أزرار الصوت لتقليب الصفحات') : ''}</div></div>`
+    } else if (tab === 'text') {
+        html = `<div class="cols2"><div>${seg('font', [['book', 'خط الكتاب'], ['amiri', 'أميري'], ['naskh', 'نسخ'], ['sans', 'بسيط']], 'الخط')}
+            ${slider('size', 'حجم الخط', S.size, 70, 240, 5, S.size + '%')}</div>
+            <div>${seg('lh', [[1.4, 'متقارب'], [1.7, 'عادي'], [2, 'واسع'], [2.4, 'أوسع']], 'تباعد الأسطر')}
+            ${seg('bold', [[0, 'عادي'], [1, '+1'], [2, '+2'], [3, '+3']], 'تغميق الحروف', 'كخاصية embolden في قارئات الحبر.')}</div></div>`
+    } else if (tab === 'page' && !isFXL) {
+        html = `<div class="cols2"><div>${seg('align', [['justify', 'ضبط الطرفين'], ['start', 'بداية السطر'], ['center', 'وسط']], 'محاذاة النص')}
+            ${slider('side', 'الهامش الجانبي', S.side, 0, 18, 1, S.side + '%')}
+            ${slider('vmar', 'الهامش العلوي والسفلي', S.vmar, 10, 90, 5, S.vmar + ' بكسل')}</div>
+            <div>${seg('indent', [['book', 'كما في الكتاب'], ['none', 'بلا'], ['indent', 'مسافة بادئة']], 'بداية الفقرة')}
+            ${seg('pspace', [['book', 'كما في الكتاب'], [0, 'بلا'], ['s', 'صغيرة'], ['l', 'كبيرة']], 'المسافة بين الفقرات')}
+            ${seg('flow', [['paginated', 'صفحات'], ['scrolled', 'تمرير عمودي']], 'طريقة القراءة', 'الصفحات أقرب لقارئ الحبر، والتمرير كلفافة متصلة.')}
+            ${seg('cols', [['two', 'عمودان'], ['one', 'عمود واحد']], 'الوضع الأفقي')}</div></div>`
+    } else if (tab === 'zoom') {
+        const z = zoomCfg(), pct = Math.round((z.mode === 'custom' ? z.zoom : curScale() / fitScale()) * 100)
+        const zb = (m, icon, t) => `<button data-zmode="${m}" class="${z.mode === m ? 'on' : ''}"><svg class="i"><use href="#i-${icon}"/></svg>${t}</button>`
+        html = `<div class="setting"><label>ملاءمة الصفحة</label><div class="zbtns">
+            ${zb('fit-page', 'zfit', 'الصفحة كاملة')}${zb('fit-width', 'zwidth', 'عرض الصفحة')}${zb('crop', 'zcrop', 'قص الهوامش')}${zb('custom', 'zplus', 'تكبير حر')}</div>
+            <small>"قص الهوامش" يحسب حدود النص في كل صفحة ويكبّرها لتملأ الشاشة. ويمكنك التكبير بإصبعين على الصفحة.</small></div>
+            <div class="cols2"><div><div class="setting"><label>نسبة التكبير</label><div class="zrow" dir="ltr">
+                <button data-zstep="-0.25" aria-label="تصغير">−</button><input type="range" id="zoom" min="100" max="400" step="5" value="${pct}" class="grow"><b id="zoom-v">${pct}%</b><button data-zstep="0.25" aria-label="تكبير">+</button></div></div></div>
+            <div><div class="switch ${z.lock ? 'on' : ''}" data-zlock><div class="grow">قفل المحاذاة<small>بعد التكبير حرّك الصفحة أفقيا حتى يستقيم النص ثم اقفل: تبقى المحاذاة نفسها في كل الصفحات، والنقر ينزل داخل الصفحة قبل الانتقال للتالية.</small></div><i></i></div></div></div>`
     } else {
-        html = themeSeg + `<div class="cols2"><div>
-            ${seg('font', [['book', 'خط الكتاب'], ['amiri', 'أميري'], ['naskh', 'نسخ'], ['sans', 'بسيط']], 'الخط')}
-            <div class="setting"><label>حجم الخط: <b id="sv">${S.size}%</b></label><div class="row"><button data-size="-10">أ-</button>
-            <input type="range" id="size" min="70" max="240" step="5" value="${S.size}" class="grow"><button data-size="10">أ+</button></div></div>
-            ${seg('lh', [[1.4, 'متقارب'], [1.7, 'عادي'], [2, 'واسع'], [2.4, 'أوسع']], 'تباعد الأسطر')}
-            ${seg('gap', [['s', 'ضيقة'], ['m', 'متوسطة'], ['l', 'واسعة']], 'الهوامش')}
-            ${seg('bold', [[0, 'عادي'], [1, '+1'], [2, '+2'], [3, '+3']], 'تغميق الحروف', 'يزيد سماكة الحروف كخاصية embolden في قارئات الحبر.')}
-            ${seg('justify', [[true, 'ضبط الطرفين'], [false, 'محاذاة عادية']], 'المحاذاة')}
-            ${seg('cols', [['two', 'عمودان'], ['one', 'عمود واحد']], 'الوضع الأفقي')}
-            </div><div>${ink}</div></div>`
+        html = `<div class="cols2"><div>
+            ${seg('pdir', [['rtl', 'من اليمين'], ['ltr', 'من اليسار']], 'اتجاه تقليب الصفحات')}
+            ${seg('spread', [['auto', 'صفحتان'], ['single', 'صفحة واحدة']], 'الوضع الأفقي')}</div>
+            <div>${slider('contrast', 'التباين', S.contrast, .8, 2, .05, S.contrast.toFixed(2), 'لتغميق الكتب الباهتة أو الممسوحة ضوئيا.')}
+            ${seg('gray', [[true, 'رمادي'], [false, 'ألوان']], 'الألوان')}</div></div>`
     }
     $('#aa-body').innerHTML = html
 }
+function reopenCurrent() { const b2 = cur; closeSheets(); closeView(); openBook(b2) }
+$('#aa-tabs').addEventListener('click', e => {
+    const t = e.target.closest('[data-aatab]')?.dataset.aatab
+    if (t) { aaTab[isFXL ? 'fxl' : 'flow'] = t; renderAa() }
+})
 $('#aa-body').addEventListener('click', e => {
-    const sz = e.target.closest('[data-size]')
-    if (sz) { S.size = Math.min(240, Math.max(70, S.size + +sz.dataset.size)); return settingsChanged() }
+    const zm = e.target.closest('[data-zmode]')?.dataset.zmode
+    if (zm) return setZoom({ mode: zm, ...(zm === 'custom' ? { zoom: Math.max(1.25, curScale() / fitScale()) } : {}) })
+    const zs = e.target.closest('[data-zstep]')?.dataset.zstep
+    if (zs) return setZoom({ mode: 'custom', zoom: (zoomCfg().mode === 'custom' ? zoomCfg().zoom : curScale() / fitScale()) + +zs })
+    if (e.target.closest('[data-zlock]')) {
+        const z = zoomCfg(), el = view.renderer, room = el.scrollWidth - el.clientWidth
+        if (!z.lock && room > 4) z.left = el.scrollLeft / room
+        setZoom({ lock: !z.lock }); toast(zoomCfg().lock ? 'قُفلت المحاذاة' : 'المحاذاة حرة'); return
+    }
+    const nd = e.target.closest('[data-nudge]')
+    if (nd) {
+        const inp = $('#' + nd.dataset.nudge)
+        inp.value = Math.min(+inp.max, Math.max(+inp.min, +inp.value + +nd.dataset.d * +inp.step))
+        inp.dispatchEvent(new Event('input', { bubbles: true })); saveSettings(); return
+    }
     const b = e.target.closest('.seg button'); if (!b) return
     const key = b.closest('.seg').dataset.key
     let v = b.dataset.v
     v = v === 'true' ? true : v === 'false' ? false : isNaN(+v) ? v : +v
-    if (key === 'pdir') {
-        if (cur.dir === v && rtl === (v === 'rtl')) return
-        cur.dir = v; saveBooks(); const b2 = cur
-        closeSheets(); closeView(); openBook(b2); return
-    }
+    if (key === 'pdir') { if (rtl === (v === 'rtl')) return; cur.dir = v; saveBooks(); return reopenCurrent() }
+    if (key === 'spread') { if (S.spread === v) return; S.spread = v; saveSettings(); return reopenCurrent() }
+    if (key === 'theme') S[isDay(v) ? 'day' : 'night'] = v
     S[key] = v
     settingsChanged()
 })
 $('#aa-body').addEventListener('input', e => {
-    if (e.target.id === 'contrast') { S.contrast = +e.target.value; $('#cv').textContent = S.contrast.toFixed(2) }
-    if (e.target.id === 'size') { S.size = +e.target.value; $('#sv').textContent = S.size + '%' }
+    const id = e.target.id, v = +e.target.value
+    if (id === 'zoom') { $('#zoom-v').textContent = v + '%'; clearTimeout(applyT); applyT = setTimeout(() => setZoom({ mode: 'custom', zoom: v / 100 }), 150); return }
+    if (!['size', 'side', 'vmar', 'contrast'].includes(id)) return
+    S[id] = v
+    $('#' + id + '-v').textContent = id === 'size' || id === 'side' ? v + '%' : id === 'vmar' ? v + ' بكسل' : v.toFixed(2)
+    applySoon()
 })
-$('#aa-body').addEventListener('change', e => { if (e.target.type === 'range') settingsChanged() })
+$('#aa-body').addEventListener('change', e => { if (e.target.type === 'range' && e.target.id !== 'zoom') saveSettings() })
 function settingsChanged() {
     saveSettings(); applyTheme(); applyRenderer(); renderAa()
     A?.setReading(!!view, S.vol)
@@ -1139,7 +1356,7 @@ window.app = {
         const n = addFiles(list || [], { quiet: true })
         if (!n) toast(`فُحص المجلد: ${list?.length ? 'لا كتب جديدة' : 'لا توجد كتب بصيغة مدعومة'}`)
     },
-    onScanProgress(dirs, found) { $('#scan-text').textContent = `جار مسح التاب: ${dirs} مجلدا، وُجد ${booksWord(found)}` },
+    onScanProgress(dirs, found) { $('#scan-text').textContent = `جار مسح الجهاز: ${dirs} مجلدا، وُجد ${booksWord(found)}` },
     onDeviceScan(list, roots) {
         scanning = false
         $('#scanbar').classList.add('hidden')
