@@ -17,6 +17,30 @@ if (!String.prototype.replaceAll) String.prototype.replaceAll = function (a, b) 
 if (!Object.hasOwn) Object.hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k)
 for (const C of [Element, Document, DocumentFragment])
     if (!C.prototype.replaceChildren) C.prototype.replaceChildren = function (...n) { while (this.lastChild) this.removeChild(this.lastChild); this.append(...n) }
+// book pages load in iframes from blob: URLs. If the WebView never finishes that load,
+// fall back to srcdoc with the same markup so the page still appears.
+window.__frameLog = []
+window.__srcdoc = false
+window.__loadFrame = (iframe, src) => {
+    let done = false
+    iframe.addEventListener('load', () => { done = true }, { once: true })
+    const viaSrcdoc = async () => {
+        try {
+            const html = await (await fetch(src)).text()
+            if (done) return
+            iframe.removeAttribute('src')
+            iframe.srcdoc = html.replace(/^<\?xml[^>]*\?>/, '')
+        } catch (e) { __frameLog.push('srcdoc-failed:' + e) }
+    }
+    // once this WebView has shown it can't load blob frames, go straight to srcdoc
+    if (__srcdoc) return viaSrcdoc()
+    iframe.src = src
+    setTimeout(() => {
+        if (done) return
+        __frameLog.push('blob-timeout'); __srcdoc = true
+        viaSrcdoc()
+    }, 2500)
+}
 // errors are kept so a stuck book can say why
 window.__errors = []
 addEventListener('error', e => __errors.push(String(e.message || e.error)))

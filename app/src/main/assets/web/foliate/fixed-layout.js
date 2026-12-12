@@ -100,7 +100,7 @@ export class FixedLayout extends HTMLElement {
                     onZoom,
                 })
             }, { once: true })
-            iframe.src = src
+            globalThis.__loadFrame(iframe, src)
         })
     }
     #render(side = this.#side) {

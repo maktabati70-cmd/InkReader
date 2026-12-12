@@ -4,7 +4,7 @@ import { Overlayer } from './foliate/overlayer.js'
 const $ = s => document.querySelector(s)
 const A = window.Android || null          // native bridge (absent in a desktop browser)
 const ROOT = new URL('./', location.href).href
-const VERSION = '1.1.1'
+const VERSION = '1.1.3'
 
 // ---------- storage ----------
 const LS = {
@@ -550,11 +550,11 @@ function watchOpen(seq, b) {
         busy(false); closeView()
         $('#reader').classList.add('hidden'); $('#library').classList.remove('hidden')
         const v = chromeVer()
-        const err = window.__errors?.slice(-3).join(' | ') || ''
+        const err = [...(window.__errors?.slice(-3) || []), ...(window.__frameLog || []), A?.navLog?.() || ''].filter(Boolean).join(' | ').slice(0, 400)
         b.err = `توقف عند: ${stage}${err ? '، ' + err : ''}`.slice(0, 300); saveBooks()
         modal(`<h3>لم يكتمل فتح الكتاب</h3><p>توقف الفتح عند مرحلة: <b>${esc(stage)}</b>.</p>
             ${err ? `<p class="mut" style="font-size:14px"><bdi dir="ltr">${esc(err)}</bdi></p>` : ''}
-            <p class="mut" style="font-size:14px">إصدار WebView في الجهاز: ${v || 'غير معروف'}${v && v < 110 ? '. هذا الإصدار قديم: حدّث Android System WebView أو Chrome من المتجر ثم جرّب مرة أخرى.' : ''}</p>
+            <p class="mut" style="font-size:14px">إصدار التطبيق ${VERSION}، إصدار WebView في الجهاز: ${v || 'غير معروف'}${v && v < 110 ? '. هذا الإصدار قديم: حدّث Android System WebView أو Chrome من المتجر ثم جرّب مرة أخرى.' : ''}</p>
             <div class="acts"><button class="solid" data-a="x">حسنا</button><button data-a="wa">أرسل الخطأ للمطور</button></div>`, box => {
             box.onclick = e => {
                 const a = e.target.closest('[data-a]')?.dataset.a
@@ -568,7 +568,7 @@ function watchOpen(seq, b) {
 async function openBook(b) {
     if (!b) return
     const seq = ++openSeq
-    window.__errors.length = 0
+    window.__errors.length = 0; window.__frameLog.length = 0; A?.navLog?.()
     busy(true, 'جار فتح الكتاب', b.title)
     watchOpen(seq, b)
     clearInterval(clockT)

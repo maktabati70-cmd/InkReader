@@ -279,7 +279,7 @@ class View {
 
                 resolve()
             }, { once: true })
-            this.#iframe.src = src
+            globalThis.__loadFrame(this.#iframe, src)
         })
     }
     render(layout) {

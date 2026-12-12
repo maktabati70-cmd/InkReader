@@ -65,6 +65,13 @@ public class MainActivity extends Activity {
     private volatile String pending;
     private volatile boolean jsReady, reading, volKeys;
     private volatile String pendingSave;
+    private final StringBuilder navLog = new StringBuilder();
+
+    private void logNav(String s) {
+        synchronized (navLog) {
+            if (navLog.length() < 600) navLog.append(s).append("; ");
+        }
+    }
 
     @Override
     protected void onCreate(Bundle state) {
@@ -96,15 +103,23 @@ public class MainActivity extends Activity {
                 Uri u = r.getUrl();
                 // the reader is fully offline: anything outside the local origin is refused
                 String sc = u.getScheme();
-                if (!HOST.equals(u.getHost()) && !"blob".equals(sc) && !"data".equals(sc) && !"about".equals(sc))
+                if (!HOST.equals(u.getHost()) && !"blob".equals(sc) && !"data".equals(sc) && !"about".equals(sc)) {
+                    logNav("blocked " + sc + ":" + u.getHost());
                     return status(403);
+                }
                 return loader.shouldInterceptRequest(u);
             }
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                // book pages load in iframes from blob: URLs; cancelling them left every book on "opening"
                 Uri u = r.getUrl();
-                if (HOST.equals(u.getHost())) return false;
+                if (!r.isForMainFrame()) {
+                    logNav("sub " + u.getScheme());
+                    return false;
+                }
+                String sc = u.getScheme() == null ? "" : u.getScheme();
+                if (HOST.equals(u.getHost()) || sc.equals("blob") || sc.equals("data") || sc.equals("about")) return false;
                 openExternal(u.toString());
                 return true;
             }
@@ -538,6 +553,15 @@ public class MainActivity extends Activity {
                     callJs("onScan", JSONObject.quote(treeUri) + ",[]," + JSONObject.quote("لا صلاحية للوصول، أضف المجلد من جديد"));
                 }
             });
+        }
+
+        @JavascriptInterface
+        public String navLog() {
+            synchronized (navLog) {
+                String s = navLog.toString();
+                navLog.setLength(0);
+                return s;
+            }
         }
 
         @JavascriptInterface
