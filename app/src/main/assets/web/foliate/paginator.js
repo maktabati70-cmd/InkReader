@@ -284,6 +284,7 @@ class View {
         })
     }
     render(layout) {
+        if (!this.document?.body) return  // book closed while a resize was pending
         if (!layout) return
         this.#column = layout.flow !== 'scrolled'
         this.#layout = layout
@@ -951,6 +952,7 @@ export class Paginator extends HTMLElement {
             this.start - size, this.end - size, this.#getRectMapper())
     }
     #afterScroll(reason) {
+        if (!this.#view?.document?.body) return  // book closed mid-scroll
         const range = this.#getVisibleRange()
         this.#lastVisibleRange = range
         // don't set new anchor if relocation was to scroll to anchor

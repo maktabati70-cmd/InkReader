@@ -4,7 +4,7 @@ import { Overlayer } from './foliate/overlayer.js'
 const $ = s => document.querySelector(s)
 const A = window.Android || null          // native bridge (absent in a desktop browser)
 const ROOT = new URL('./', location.href).href
-const VERSION = '1.2.0'
+const VERSION = '1.2.2'
 
 // ---------- storage ----------
 const LS = {
@@ -211,6 +211,7 @@ async function metaQueue() {
 
 const coverHTML = b => `<div class="cover-ph" data-cover="${b.id}"><span>${b.fmt}</span><b>${esc(b.title)}</b><span>${esc(b.author || '')}</span></div>`
 function fillCovers(root) {
+    if (!root) return
     for (const el of root.querySelectorAll('[data-cover]'))
         coverGet(el.dataset.cover).then(url => {
             if (!url || !el.isConnected) return
@@ -560,7 +561,16 @@ function restoreBackup(text) {
         let n = 0
         for (const rb of d.books) {
             const b = byId.get(rb.id) || books.find(x => x.name === rb.name && x.size === rb.size)
-            if (b) { Object.assign(b, { frac: rb.frac, loc: rb.loc, page: rb.page, total: rb.total, opened: rb.opened, marks: rb.marks || [], notes: rb.notes || [], shelves: rb.shelves || [], pinned: rb.pinned, pinnedAt: rb.pinnedAt, finished: rb.finished, time: rb.time, stop: rb.stop, chap: rb.chap, dir: rb.dir }); n++ }
+            if (b) {
+                // merge: the newer reading position wins, nothing already on the device is lost
+                if ((rb.opened || 0) > (b.opened || 0)) Object.assign(b, { frac: rb.frac, loc: rb.loc, page: rb.page, total: rb.total, opened: rb.opened, finished: rb.finished, stop: rb.stop, chap: rb.chap })
+                const union = (x = [], y = [], key) => [...x, ...y.filter(i => !x.some(j => j[key] === i[key]))]
+                b.marks = union(b.marks, rb.marks, 'cfi'); b.notes = union(b.notes, rb.notes, 'cfi')
+                b.shelves = [...new Set([...(b.shelves || []), ...(rb.shelves || [])])]
+                b.pinned = b.pinned || rb.pinned; b.pinnedAt = b.pinnedAt || rb.pinnedAt
+                b.time = Math.max(b.time || 0, rb.time || 0); b.dir = b.dir || rb.dir; b.z = b.z || rb.z
+                n++
+            }
             else { books.push({ ...rb, meta: 0 }); n++ }
         }
         for (const s of d.shelves || []) if (!shelves.some(x => x.id === s.id)) shelves.push(s)
@@ -769,7 +779,8 @@ function turn(side) {
 function step(forward) {
     if (isFXL && view) {
         const el = view.renderer, room = el.scrollHeight - el.clientHeight
-        if (room > 8) {
+        // a zoomed page is read top to bottom first; a cropped page always fits, so it just turns
+        if (room > 8 && zoomCfg().mode !== 'crop') {
             if (forward && el.scrollTop < room - 8) { el.scrollTop = Math.min(room, el.scrollTop + el.clientHeight * .9); return }
             if (!forward && el.scrollTop > 8) { el.scrollTop = Math.max(0, el.scrollTop - el.clientHeight * .9); return }
         }
@@ -1140,6 +1151,13 @@ function curScale() {
     if (z.mode === 'fit-width') return fitScale(true)
     return appliedScale || fitScale()
 }
+// free zoom; a page that would overflow the screen by only a sliver is fitted to the height,
+// otherwise the next tap would scroll a few lines and show nearly the same page again
+function customScale(zoom) {
+    const sc = fitScale() * zoom, p = pageSize(), h = view.renderer.clientHeight
+    if (p && !twoUp()) { const over = p.h * sc - h; if (over > 0 && over < h * .2) return h / p.h }
+    return sc
+}
 function setScale(sc) {
     if (appliedScale && Math.abs(appliedScale - sc) / sc < .01) return
     appliedScale = sc
@@ -1164,8 +1182,8 @@ function applyZoom() {
     }
     el.style.overflowX = z.lock ? 'hidden' : ''
     if (z.mode === 'fit-page' || z.mode === 'fit-width') { appliedScale = 0; el.setAttribute('zoom', z.mode) }
-    else if (z.mode === 'custom') setScale(fitScale() * z.zoom)
-    else if (z.mode === 'crop') cropNow().then(c => { if (c) el.scrollTop = Math.max(0, c.box.t * c.p.h * c.sc - 8) })
+    else if (z.mode === 'custom') setScale(customScale(z.zoom))
+    else if (z.mode === 'crop') cropNow()
 }
 // bounding box of the ink on the current page, as fractions of the page
 async function contentBox() {
@@ -1201,11 +1219,13 @@ async function cropNow() {
     if (twoUp()) { appliedScale = 0; el.setAttribute('zoom', 'fit-page'); return null }
     const box = await contentBox(), p = pageSize()
     if (!box || !p) { appliedScale = 0; el.setAttribute('zoom', 'fit-width'); return null }
-    const bw = (box.r - box.l) * p.w
-    const sc = Math.min(4, Math.max(fitScale(), el.clientWidth / bw))
+    // like ReadEra: the margins go, the whole text block stays on screen (no scrolling inside the page)
+    const bw = (box.r - box.l) * p.w, bh = (box.b - box.t) * p.h
+    const sc = Math.min(4, Math.max(fitScale(), Math.min(el.clientWidth / bw, el.clientHeight / bh)))
     setScale(sc)
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
-    el.scrollLeft = Math.max(0, box.l * p.w * sc - Math.max(0, (el.clientWidth - bw * sc) / 2))
+    el.scrollLeft = Math.max(0, box.l * p.w * sc - (el.clientWidth - bw * sc) / 2)
+    el.scrollTop = Math.max(0, box.t * p.h * sc - (el.clientHeight - bh * sc) / 2)
     return { box, p, sc }
 }
 function fxlAfterTurn() {
@@ -1216,11 +1236,11 @@ function fxlAfterTurn() {
         const el = view.renderer
         let crop = null
         if (z.mode === 'crop') crop = await cropNow()
-        else if (z.mode === 'custom') setScale(fitScale() * z.zoom)
+        else if (z.mode === 'custom') setScale(customScale(z.zoom))
         await new Promise(r => requestAnimationFrame(r))
         const roomX = el.scrollWidth - el.clientWidth
         if (roomX > 4 && !crop) el.scrollLeft = z.left != null ? z.left * roomX : roomX / 2
-        el.scrollTop = goingBack ? el.scrollHeight : crop ? Math.max(0, crop.box.t * crop.p.h * crop.sc - 8) : 0
+        if (!crop) el.scrollTop = goingBack ? el.scrollHeight : 0
     })
 }
 

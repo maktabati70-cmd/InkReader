@@ -13,6 +13,9 @@ const textLayerBuilderCSS = await fetchText(pdfjsPath('text_layer_builder.css'))
 const annotationLayerBuilderCSS = await fetchText(pdfjsPath('annotation_layer_builder.css'))
 
 const render = async (page, doc, zoom) => {
+    if (!doc) return  // the page was closed before this render started
+    // every zoom renders again: clear the old text and link layers so they don't pile up
+    for (const sel of ['.textLayer', '.annotationLayer']) { const el = doc.querySelector(sel); if (el) el.textContent = '' }
     const scale = zoom * devicePixelRatio
     doc.documentElement.style.transform = `scale(${1 / devicePixelRatio})`
     doc.documentElement.style.transformOrigin = 'top left'
