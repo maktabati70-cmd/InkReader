@@ -57,6 +57,8 @@ addEventListener('unhandledrejection', e => __errors.push(String(e.reason?.messa
 :root[data-theme="charcoal"] { --bg: #252420; --fg: #d2cdc2; --mut: #8f8a80; --line: #a39e93; --soft: #33322d; --hair: #45433d; }
 :root[data-theme="black"]    { --bg: #000;    --fg: #bdbdbd; --mut: #7a7a7a; --line: #8a8a8a; --soft: #161616; --hair: #2a2a2a; }
 :root[data-theme="sepia"]    { --bg: #e9dfc9; --fg: #3a2f22; --mut: #7a6a55; --line: #3a2f22; --soft: #ddd0b4; --hair: #c9b998; }
+:root[data-theme="inknight"] { --bg: #1c1b19; --fg: #aaa497; --mut: #6f6a61; --line: #6f6a61; --soft: #262522; --hair: #302e2a; }
+:root[data-theme="amber"]    { --bg: #17120d; --fg: #c49a6c; --mut: #7a6046; --line: #7a6046; --soft: #221a12; --hair: #2e2318; }
 :root[data-theme="twilight"] { --bg: #2b2f37; --fg: #c9ccd3; --mut: #878c97; --line: #878c97; --soft: #343943; --hair: #3d434e; }
 :root[data-theme="console"]  { --bg: #0d110d; --fg: #8fb08a; --mut: #5b7257; --line: #5b7257; --soft: #161d16; --hair: #223022; }
 :root { --serif: 'Amiri', 'Naskh', serif; --sans: system-ui, 'Naskh', sans-serif }
@@ -82,10 +84,17 @@ svg.i { width: 24px; height: 24px; stroke: currentColor; fill: none; stroke-widt
 .serif { font-family: var(--serif) }
 
 #grain { position: fixed; inset: 0; pointer-events: none; z-index: 50; opacity: 0;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23n)'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600'%3E%3Cfilter id='m'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.012' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .35 0'/%3E%3C/filter%3E%3Crect width='600' height='600' filter='url(%23m)'/%3E%3C/svg%3E");
   mix-blend-mode: multiply }
-:root:is([data-theme="charcoal"], [data-theme="black"], [data-theme="twilight"], [data-theme="console"]) #grain { mix-blend-mode: screen; filter: invert(1) }
+:root[data-dark="1"] #grain { mix-blend-mode: screen; filter: invert(1) }
 #flash { position: fixed; inset: 0; z-index: 60; pointer-events: none; display: none }
+#warmlayer { position: fixed; inset: 0; z-index: 51; pointer-events: none; opacity: 0; background: #ff9b3d; mix-blend-mode: multiply }
+#frontlight { position: fixed; inset: 0; z-index: 50; pointer-events: none; transition: opacity .3s;
+  background: radial-gradient(130% 60% at 50% 112%, rgba(255,250,238,.10), transparent 62%), linear-gradient(to top, transparent 55%, rgba(0,0,0,.035));
+  mix-blend-mode: soft-light }
+:root[data-dark="1"] #frontlight { background: radial-gradient(130% 60% at 50% 112%, rgba(255,236,205,.07), transparent 62%); mix-blend-mode: screen }
+#dimlayer { position: fixed; inset: 0; z-index: 52; pointer-events: none; opacity: 0; background: #000 }
 
 /* ================= library ================= */
 #library { position: absolute; inset: 0; overflow-y: auto; padding: 0 28px 60px }
@@ -118,14 +127,40 @@ svg.i { width: 24px; height: 24px; stroke: currentColor; fill: none; stroke-widt
 .ruler i { display: block; height: 100%; background: var(--fg) }
 
 /* the shelf: pinned books standing on an ink plank */
-#shelf { padding: 26px 0 8px }
+#world { position: absolute; inset: 0; overflow-y: auto; padding: 0 28px 60px }
+#world-head { display: flex; align-items: center; gap: 12px; padding: 22px 0 16px; border-bottom: 2.5px solid var(--line) }
+#world-head h1 { margin: 0; font-family: var(--serif); font-weight: 700; font-size: 34px; line-height: 1.1 }
+#world-head .today { font-size: 14px; color: var(--mut); margin-top: 6px }
+#bookcase { padding: 6px 0 4px }
+#recent { padding: 4px 0 10px; border-bottom: 1px solid var(--hair) }
+.sp-bar { display: block; height: 3px; background: var(--hair); margin-top: 6px } .sp-bar b { display: block; height: 100%; background: var(--fg) }
+#bookcase .full .shelf-books { overflow: visible; padding-top: 22px; justify-content: flex-start }
+#bookcase .full .shelf-books .spine { width: 120px }
+#bookcase .shelfrow { padding: 26px 0 18px }
+#bookcase .shelf-books .spine { width: 124px }
+#bookcase .shelf-books .spine:nth-child(3n+2) { width: 136px }
+#bookcase .shelf-books .spine:nth-child(4n+3) { width: 116px }
+.bc-head { display: flex; align-items: center; justify-content: space-between }
+.bc-head .sec-title { margin: 0 }
+.bc-empty { color: var(--mut); padding: 6px 0 14px; line-height: 1.8 }
+.shelfrow { padding: 18px 0 14px }
+.shelf-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px }
+.shelf-head h3 { margin: 0; font-family: var(--serif); font-size: 21px; font-weight: 700 }
+.shelf-head small { color: var(--mut); font-size: 14px; flex: 1 }
+.shelf-head button { min-height: 38px; padding: 4px 10px; font-size: 15px }
+.shelf-books { display: flex; align-items: flex-end; gap: 20px; overflow-x: auto; padding: 0 18px; min-height: 60px; scrollbar-width: none }
+.shelf-books::-webkit-scrollbar { display: none }
+.shelf-books .spine { flex: none; width: 104px; cursor: pointer }
+.shelf-books .spine:nth-child(3n+2) { width: 114px }
+.shelf-books .spine:nth-child(4n+3) { width: 98px }
+.shelf-hint { color: var(--mut); font-size: 14px; padding: 18px 0 10px }
+.seg.themes button { min-width: 96px }
+.theme-btn i { width: 64px !important; height: 44px !important; flex-direction: column; gap: 3px; padding: 4px 8px; align-items: stretch !important }
+.theme-btn i span { font-size: 14px; line-height: 1.2; text-align: right }
+.theme-btn i em { display: block; height: 2px; opacity: .55; border-radius: 1px }
+.theme-btn i em + em { width: 70% }
 .sec-title { font-family: var(--serif); font-weight: 700; font-size: 24px; margin: 0 0 14px; display: flex; align-items: baseline; gap: 12px }
 .sec-title small { font-family: var(--sans); font-weight: 400; font-size: 14px; color: var(--mut) }
-#shelf-row { display: flex; align-items: flex-end; gap: 22px; overflow-x: auto; padding: 0 18px; scrollbar-width: none }
-#shelf-row::-webkit-scrollbar { display: none }
-#shelf-row .spine { flex: none; width: 112px; cursor: pointer }
-#shelf-row .spine:nth-child(3n+2) { width: 124px }
-#shelf-row .spine:nth-child(4n+3) { width: 104px }
 .plank { height: 9px; background: var(--fg); border-radius: 1px; position: relative; margin: 0 4px }
 .plank::before, .plank::after { content: ''; position: absolute; top: 9px; width: 9px; height: 14px; background: var(--fg) }
 .plank::before { right: 22px } .plank::after { left: 22px }
@@ -150,7 +185,7 @@ svg.i { width: 24px; height: 24px; stroke: currentColor; fill: none; stroke-widt
 .cards.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(146px, 1fr)); gap: 30px 24px; padding-top: 8px }
 .cover, .cover-ph { width: 100%; aspect-ratio: 2/3; object-fit: cover; display: block; border: 1.5px solid var(--line); border-radius: 2px; background: var(--soft) }
 img.cover { filter: grayscale(1) contrast(1.05) }
-:root:is([data-theme="charcoal"], [data-theme="black"], [data-theme="twilight"], [data-theme="console"]) img.cover { filter: grayscale(1) brightness(.55) }
+:root[data-dark="1"] img.cover { filter: grayscale(1) brightness(.55) }
 .cover-ph { display: flex; flex-direction: column; justify-content: space-between; padding: 14px 12px; font-family: var(--serif); text-align: center; overflow: hidden }
 .cover-ph b { font-size: 18px; line-height: 1.45; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; margin-top: 18%; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 10px 0 }
 .cover-ph span { font-size: 13px; color: var(--mut) }
@@ -191,8 +226,6 @@ foliate-view { display: block; width: 100%; height: 100% }
 #topbar button, .sheet-head button { border-color: transparent; padding: 6px 9px }
 #topbar button.on svg { fill: currentColor }
 #topbar button.lock-on { background: var(--fg); color: var(--bg) }
-#lightpop { position: absolute; top: 66px; left: 12px; z-index: 21; width: min(360px, 86vw); background: var(--bg); border: 2px solid var(--line); border-radius: 10px; padding: 14px 16px }
-#lightpop label { font-size: 14px; color: var(--mut) }
 
 .sheet { position: absolute; z-index: 30; background: var(--bg); display: flex; flex-direction: column }
 .side { top: 0; bottom: 0; right: 0; width: min(460px, 92vw); border-left: 2px solid var(--line) }
@@ -302,6 +335,7 @@ dl.info dt { color: var(--mut) } dl.info dd { margin: 0; word-break: break-all }
         <h1>قارئ الحبر</h1>
         <div class="today" id="today"></div>
       </div>
+      <button id="btn-world" title="الرفوف والكتب المثبتة"><svg class="i"><use href="#i-shelf"/></svg>عالمي الخاص</button>
       <button id="btn-scan" title="مسح الجهاز بحثا عن الكتب"><svg class="i"><use href="#i-scan"/></svg>مسح الجهاز</button>
       <button id="btn-add" title="إضافة كتب من ملفات محددة"><svg class="i"><use href="#i-plus"/></svg>إضافة</button>
       <button id="btn-theme-lib" class="flat" title="الوضع النهاري والليلي" aria-label="الوضع"><svg class="i"><use href="#i-moon"/></svg></button>
@@ -310,12 +344,8 @@ dl.info dt { color: var(--mut) } dl.info dd { margin: 0; word-break: break-all }
     <div id="scanbar" class="hidden"><span id="scan-text"></span><i></i></div>
 
     <div id="hero" class="hidden"></div>
+    <div id="recent" class="hidden"></div>
 
-    <section id="shelf" class="hidden">
-      <h2 class="sec-title">على الرف <small id="shelf-count"></small></h2>
-      <div id="shelf-row"></div>
-      <div class="plank"></div>
-    </section>
 
     <div id="lib-bar">
       <div id="tabs"></div>
@@ -339,6 +369,18 @@ dl.info dt { color: var(--mut) } dl.info dd { margin: 0; word-break: break-all }
   <input id="file-input" type="file" multiple class="hidden" accept=".pdf,.epub,.mobi,.azw,.azw3,.prc,.fb2,.fbz,.zip,.cbz,.txt">
 </section>
 
+<!-- ================= my world: shelves only ================= -->
+<section id="world" class="hidden">
+  <div class="wrap">
+    <header id="world-head">
+      <button id="btn-world-back" class="flat" aria-label="المكتبة"><svg class="i"><use href="#i-back"/></svg>المكتبة</button>
+      <div class="grow"><h1>عالمي الخاص</h1><div class="today" id="world-sub"></div></div>
+      <button id="btn-world-new" class="solid"><svg class="i"><use href="#i-plus"/></svg>رف جديد</button>
+    </header>
+    <section id="bookcase"></section>
+  </div>
+</section>
+
 <!-- ================= reader ================= -->
 <section id="reader" class="hidden">
   <div id="view-wrap"></div>
@@ -356,11 +398,6 @@ dl.info dt { color: var(--mut) } dl.info dd { margin: 0; word-break: break-all }
     <button id="r-rot" title="قفل دوران الشاشة" aria-label="قفل الدوران"><svg class="i"><use href="#i-rot"/></svg></button>
     <button id="r-night" title="نهاري أو ليلي" aria-label="نهاري أو ليلي"><svg class="i"><use href="#i-moon"/></svg></button>
     <button id="r-aa" title="إعدادات العرض والتكبير" aria-label="إعدادات العرض"><svg class="i"><use href="#i-aa"/></svg></button>
-  </div>
-  <div id="lightpop" class="hidden">
-    <div class="row"><label class="grow">إضاءة الشاشة</label><b id="lv"></b></div>
-    <div class="row" style="margin-top:8px"><svg class="i" style="width:18px"><use href="#i-sun"/></svg><input id="light" type="range" min="1" max="100" step="1" class="grow"><svg class="i"><use href="#i-sun"/></svg></div>
-    <button id="light-sys" class="flat" style="margin-top:6px;padding:4px 0;min-height:36px">إضاءة النظام</button>
   </div>
   <div id="bottombar" class="hidden">
     <div class="row"><span id="bb-chap" class="grow ell serif"></span><span id="bb-pos" class="mut"></span></div>
@@ -396,6 +433,18 @@ dl.info dt { color: var(--mut) } dl.info dd { margin: 0; word-break: break-all }
 
 <div id="grain"></div>
 <div id="flash"></div>
+<div id="frontlight"></div>
+<div id="warmlayer"></div>
+<!-- e-paper: grey only, quantised to the 16 levels of an e-ink panel -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="eink" color-interpolation-filters="sRGB">
+  <feColorMatrix type="saturate" values="0"/>
+  <feComponentTransfer>
+    <feFuncR type="discrete" tableValues="0 .067 .133 .2 .267 .333 .4 .467 .533 .6 .667 .733 .8 .867 .933 1"/>
+    <feFuncG type="discrete" tableValues="0 .067 .133 .2 .267 .333 .4 .467 .533 .6 .667 .733 .8 .867 .933 1"/>
+    <feFuncB type="discrete" tableValues="0 .067 .133 .2 .267 .333 .4 .467 .533 .6 .667 .733 .8 .867 .933 1"/>
+  </feComponentTransfer>
+</filter></svg>
+<div id="dimlayer"></div>
 <div id="modal" class="hidden"><div class="box" id="modal-box"></div></div>
 <div id="busy" class="hidden"><div id="busy-text">جار فتح الكتاب</div><div class="mut" id="busy-sub"></div></div>
 <div id="toast" class="hidden"></div>

@@ -4,7 +4,7 @@ import { Overlayer } from './foliate/overlayer.js'
 const $ = s => document.querySelector(s)
 const A = window.Android || null          // native bridge (absent in a desktop browser)
 const ROOT = new URL('./', location.href).href
-const VERSION = '1.2.2'
+const VERSION = '1.3.1'
 
 // ---------- storage ----------
 const LS = {
@@ -13,7 +13,7 @@ const LS = {
 }
 const DEFAULTS = { theme: 'paper', font: 'book', size: 110, lh: 1.7, gap: 'm', justify: true, bold: 0, cols: 'two',
     grain: 1, flash: 0, contrast: 1.15, gray: true, vol: true, autoScan: true, openLast: false, light: null, rotLock: false,
-    align: 'justify', side: 6, vmar: 40, indent: 'book', pspace: 'book', flow: 'paginated', day: 'paper', night: 'charcoal', zoomMode: 'fit-page', spread: 'auto' }
+    align: 'justify', side: 6, vmar: 40, indent: 'book', pspace: 'book', flow: 'paginated', day: 'paper', night: 'inknight', warm: 0, warmN: 30, dim: 0, tcon: 100, eink: true, front: true, autoLight: false, autoNight: false, nightFrom: 20, nightTo: 6, zoomMode: 'fit-page', spread: 'auto' }
 const S = { ...DEFAULTS, ...LS.get('settings', {}) }
 if (S.justify === false && !LS.get('settings', {}).align) S.align = 'start'
 let books = LS.get('books', [])
@@ -28,10 +28,14 @@ const THEMES = {
     sepia:    { bg: '#e9dfc9', fg: '#3a2f22', mut: '#7a6a55', hl: '#5a4630', sel: 'rgba(90,70,48,.3)', name: 'سيبيا', day: true },
     charcoal: { bg: '#252420', fg: '#d2cdc2', mut: '#8f8a80', hl: '#e6e0d2', sel: 'rgba(220,214,200,.3)', name: 'حبر فحمي' },
     black:    { bg: '#000000', fg: '#bdbdbd', mut: '#7a7a7a', hl: '#d6d6d6', sel: 'rgba(200,200,200,.3)', name: 'أسود' },
+    inknight: { bg: '#1c1b19', fg: '#aaa497', mut: '#6f6a61', hl: '#d0c9ba', sel: 'rgba(200,192,176,.28)', name: 'حبر الليل' },
+    amber:    { bg: '#17120d', fg: '#c49a6c', mut: '#7a6046', hl: '#e2b98a', sel: 'rgba(196,154,108,.3)', name: 'كهرماني' },
     twilight: { bg: '#2b2f37', fg: '#c9ccd3', mut: '#878c97', hl: '#dfe3ea', sel: 'rgba(200,205,215,.3)', name: 'الشفق' },
     console:  { bg: '#0d110d', fg: '#8fb08a', mut: '#5b7257', hl: '#8fb08a', sel: 'rgba(143,176,138,.3)', name: 'كونسول' },
 }
 const isDay = t => !!THEMES[t]?.day
+const GRAY = new Set(['paper', 'charcoal', 'black', 'inknight'])
+const warmNow = () => isDay(S.theme) ? S.warm : S.warmN
 if (!THEMES[S.theme]) S.theme = 'paper'
 
 // ---------- covers (IndexedDB) ----------
@@ -82,10 +86,53 @@ const copyText = t => { if (A) A.copy(t); else navigator.clipboard?.writeText(t)
 // ---------- theme / chrome ----------
 function applyTheme() {
     document.documentElement.dataset.theme = S.theme
+    document.documentElement.dataset.dark = isDay(S.theme) ? '0' : '1'
     const op = [0, .10, .18, .28][S.grain] * (isDay(S.theme) ? 1 : .55)
     $('#grain').style.opacity = op
+    // frontlight warmth (amber, cuts blue) and extra dimming below the system minimum
+    $('#warmlayer').style.opacity = (warmNow() / 100) * .5
+    // e-paper simulation: 16 grey levels like an e-ink panel, on the grey modes only
+    $('#view-wrap').style.filter = S.eink && GRAY.has(S.theme) ? 'url(#eink)' : ''
+    $('#frontlight').style.opacity = S.front ? 1 : 0
+    $('#dimlayer').style.opacity = ((S.dim + (S.autoLight ? luxDim : 0)) / 100) * .85
     A?.setBg(THEMES[S.theme].bg)
 }
+// ambient light (native light sensor): brightness follows the room, on a log scale like the eye
+function applyAutoLight() {
+    A?.setAutoLight?.(!!(S.autoLight && view))
+    if (!S.autoLight && view) A?.setBrightness(S.light == null ? -1 : S.light / 100)
+}
+let luxDim = 0
+function onLux(lux) {
+    if (!S.autoLight || !view) return
+    const b = Math.min(1, Math.max(.03, Math.log10(lux + 1) / 3.3))
+    A?.setBrightness(b)
+    const extra = lux < 2 ? 25 : lux < 8 ? 10 : 0
+    if (extra !== luxDim) { luxDim = extra; $('#dimlayer').style.opacity = ((S.dim + luxDim) / 100) * .85 }
+}
+// automatic night: switches once when the clock crosses the start or end hour, so a manual change sticks until then
+let autoWas = null
+function autoNightTick() {
+    if (!S.autoNight) { autoWas = null; return }
+    const h = new Date().getHours(), from = S.nightFrom, to = S.nightTo
+    const night = from > to ? (h >= from || h < to) : (h >= from && h < to)
+    if (night === autoWas) return
+    autoWas = night
+    if (night === isDay(S.theme)) {
+        if (night) { S.day = S.theme; S.theme = S.night } else { S.night = S.theme; S.theme = S.day }
+        saveSettings(); applyTheme(); applyRenderer()
+    }
+}
+setInterval(autoNightTick, 60000)
+
+// ---------- home pages: the library and "my world" (shelves only) ----------
+let homePage = 'library'
+function showHome() {
+    $('#library').classList.toggle('hidden', homePage !== 'library')
+    $('#world').classList.toggle('hidden', homePage !== 'world')
+}
+function hideHome() { $('#library').classList.add('hidden'); $('#world').classList.add('hidden') }
+function goHome(page) { homePage = page; showHome(); (page === 'world' ? $('#world') : $('#library')).scrollTop = 0 }
 
 // ---------- files ----------
 const memFiles = new Map() // browser fallback only
@@ -258,9 +305,12 @@ function renderToday() {
     $('#today').textContent = total ? `${booksWord(total)} في المكتبة${day.ms > 60000 ? `، قرأت اليوم ${fmtMin(day.ms)}` : ''}` : ''
 }
 
-function renderHero() {
-    const last = books.filter(b => b.opened && !b.missing && !isDone(b)).sort((a, b) => b.opened - a.opened)[0]
+function lastRead() {
+    return books.filter(b => b.opened && !b.missing && !isDone(b)).sort((a, b) => b.opened - a.opened)[0]
         || books.filter(b => b.opened && !b.missing).sort((a, b) => b.opened - a.opened)[0]
+}
+function renderHero() {
+    const last = lastRead()
     const hero = $('#hero')
     if (!last || lib.q) return hero.classList.add('hidden')
     hero.classList.remove('hidden')
@@ -278,27 +328,90 @@ function renderHero() {
     fillCovers(hero)
 }
 
+const chunk = (a, n) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n))
+// home: a real shelf of the books read most recently, right under "continue reading"
+function renderRecent() {
+    const heroId = $('#hero').classList.contains('hidden') ? null : lastRead()?.id
+    const list = books.filter(b => b.opened && !b.missing && b.id !== heroId).sort((a, b) => b.opened - a.opened).slice(0, 24)
+    const box = $('#recent')
+    if (!list.length || lib.q) { box.classList.add('hidden'); return }
+    box.classList.remove('hidden')
+    box.innerHTML = `<section class="shelfrow"><div class="shelf-head"><h3>آخر ما قرأت</h3><small>${booksWord(list.length)}</small></div>
+        <div class="shelf-books">${list.map(b => `<div class="spine" data-id="${b.id}" title="${esc(b.title)}">${coverHTML(b)}<i class="sp-bar"><b style="width:${pct(b)}%"></b></i></div>`).join('')}</div>
+        <div class="plank"></div></section>`
+    fillCovers(box)
+}
+$('#recent').addEventListener('click', e => { const s = e.target.closest('.spine'); if (s) openBook(books.find(b => b.id === s.dataset.id)) })
+
+let worldOpen = null   // a shelf opened in full inside "my world"
 function renderShelf() {
     const pinned = books.filter(b => b.pinned && !b.missing).sort((a, b) => (b.pinnedAt || 0) - (a.pinnedAt || 0))
-    $('#shelf').classList.toggle('hidden', !pinned.length || !!lib.q)
-    $('#shelf-count').textContent = pinned.length ? booksWord(pinned.length) : ''
-    const row = $('#shelf-row')
-    row.innerHTML = pinned.map(b => `<div class="spine" data-id="${b.id}" title="${esc(b.title)}">${coverHTML(b)}</div>`).join('')
-    row.onclick = e => { const s = e.target.closest('.spine'); if (s) openBook(books.find(b => b.id === s.dataset.id)) }
-    fillCovers(row)
+    const rows = [...(pinned.length ? [{ id: 'pinned', name: 'المثبتة', list: pinned }] : []),
+        ...shelves.map(sh => ({ id: sh.id, name: sh.name, custom: true, list: books.filter(b => b.shelves?.includes(sh.id) && !b.missing).sort((a, b) => (b.opened || 0) - (a.opened || 0)) }))]
+    const box = $('#bookcase')
+    const open = rows.find(r => r.id === worldOpen)
+    if (worldOpen && !open) worldOpen = null
+    if (open) {
+        $('#world-sub').textContent = `رف «${open.name}»، ${open.list.length ? booksWord(open.list.length) : 'فارغ'}`
+        box.innerHTML = `<section class="shelfrow full"><div class="shelf-head"><button class="flat" data-bc="close"><svg class="i"><use href="#i-back"/></svg>كل الرفوف</button><h3>${esc(open.name)}</h3><small></small>
+              ${open.custom ? `<button class="flat" data-bc="menu" data-id="${open.id}" aria-label="خيارات الرف"><svg class="i"><use href="#i-more"/></svg></button>` : ''}</div>
+            ${open.list.length ? chunk(open.list, Math.max(2, Math.floor(((box.clientWidth || innerWidth) - 16) / 140))).map(c => `<div class="shelf-books">${c.map(b => `<div class="spine" data-id="${b.id}" title="${esc(b.title)}">${coverHTML(b)}</div>`).join('')}</div><div class="plank"></div>`).join('')
+                : '<div class="shelf-hint">ضع كتابا هنا من زر النقاط الثلاث تحت أي كتاب ثم "الرفوف".</div><div class="plank"></div>'}</section>`
+        fillCovers(box); return
+    }
+    const onShelves = new Set(rows.flatMap(r => r.list.map(b => b.id))).size
+    $('#world-sub').textContent = rows.length ? `${countAr(rows.length, 'رف واحد', 'رفان', 'رفوف', 'رفا')}، ${booksWord(onShelves)}` : ''
+    box.innerHTML = (rows.length ? '' : `<div class="bc-empty">أنشئ رفوفا بأسماء تختارها، مثل "التفسير" أو "أقرؤه هذا الشهر"، ثم ضع عليها الكتب من قائمة أي كتاب.</div>`)
+        + rows.map(r => `<section class="shelfrow" data-shelf="${r.id}">
+            <div class="shelf-head"><h3>${esc(r.name)}</h3><small>${r.list.length ? booksWord(r.list.length) : 'فارغ'}</small>
+              ${r.list.length ? `<button class="flat" data-bc="all" data-id="${r.id}">عرض الكل</button>` : ''}
+              ${r.custom ? `<button class="flat" data-bc="menu" data-id="${r.id}" aria-label="خيارات الرف"><svg class="i"><use href="#i-more"/></svg></button>` : ''}</div>
+            <div class="shelf-books">${r.list.length ? r.list.slice(0, 30).map(b => `<div class="spine" data-id="${b.id}" title="${esc(b.title)}">${coverHTML(b)}</div>`).join('')
+                : '<div class="shelf-hint">ضع كتابا هنا من زر النقاط الثلاث تحت أي كتاب ثم "الرفوف".</div>'}</div>
+            <div class="plank"></div></section>`).join('')
+    fillCovers(box)
+}
+$('#btn-world').onclick = () => { worldOpen = null; renderShelf(); goHome('world') }
+$('#btn-world-back').onclick = () => goHome('library')
+$('#btn-world-new').onclick = () => shelfDialog(null, () => renderLib())
+$('#bookcase').addEventListener('click', e => {
+    const s = e.target.closest('.spine')
+    if (s) return openBook(books.find(b => b.id === s.dataset.id))
+    const a = e.target.closest('[data-bc]'); if (!a) return
+    const id = a.dataset.id, sh = shelves.find(x => x.id === id)
+    if (a.dataset.bc === 'new') shelfDialog(null, () => renderLib())
+    if (a.dataset.bc === 'all') { worldOpen = id; renderShelf(); $('#world').scrollTop = 0 }
+    if (a.dataset.bc === 'close') { worldOpen = null; renderShelf() }
+    if (a.dataset.bc === 'menu' && sh) shelfMenu(sh)
+})
+function shelfMenu(sh) {
+    const i = shelves.indexOf(sh)
+    modal(`<h3>رف «${esc(sh.name)}»</h3>
+        <button class="act" data-a="rename"><svg class="i"><use href="#i-aa"/></svg>إعادة التسمية</button>
+        ${i > 0 ? '<button class="act" data-a="up"><svg class="i"><use href="#i-back"/></svg>نقل الرف للأعلى</button>' : ''}
+        ${i < shelves.length - 1 ? '<button class="act" data-a="down"><svg class="i" style="transform:rotate(180deg)"><use href="#i-back"/></svg>نقل الرف للأسفل</button>' : ''}
+        <button class="act" data-a="del"><svg class="i"><use href="#i-close"/></svg>حذف الرف<small>الكتب تبقى في المكتبة</small></button>
+        <div class="acts"><button class="solid" data-a="x">إغلاق</button></div>`, box => {
+        box.onclick = e => {
+            const a = e.target.closest('[data-a]')?.dataset.a
+            if (a === 'x') closeModal()
+            if (a === 'rename') shelfDialog(sh, () => renderLib())
+            if (a === 'up' || a === 'down') { const j = a === 'up' ? i - 1 : i + 1; [shelves[i], shelves[j]] = [shelves[j], shelves[i]]; saveShelves(); closeModal(); renderLib() }
+            if (a === 'del') confirmBox(`حذف رف «${esc(sh.name)}»؟`, 'الكتب نفسها تبقى في المكتبة.', 'حذف الرف', () => {
+                shelves = shelves.filter(x => x !== sh); saveShelves()
+                for (const b of books) b.shelves = (b.shelves || []).filter(x => x !== sh.id)
+                saveBooks(); if (lib.tab === sh.id) lib.tab = 'all'; renderLib()
+            })
+        }
+    })
 }
 
 function renderTabs() {
     const live = books.filter(b => !b.missing || lib.tab === 'all')
-    const all = [...TABS.map(([id, name, f]) => [id, name, live.filter(f).length]), ...shelves.map(s => [s.id, s.name, books.filter(b => b.shelves?.includes(s.id)).length])]
+    const all = TABS.map(([id, name, f]) => [id, name, live.filter(f).length])
     if (!all.some(t => t[0] === lib.tab)) lib.tab = 'all'
-    $('#tabs').innerHTML = all.filter(([id, , n]) => n || id === 'all' || id === lib.tab || shelves.some(s => s.id === id))
+    $('#tabs').innerHTML = all.filter(([id, , n]) => n || id === 'all' || id === lib.tab)
         .map(([id, name, n]) => `<button data-tab="${id}" class="${lib.tab === id ? 'on' : ''}">${esc(name)}<sup>${n}</sup></button>`).join('')
-        + `<button class="add" data-tab="+"><svg class="i" style="width:18px"><use href="#i-plus"/></svg>رف جديد</button>`
-    const sh = shelves.find(s => s.id === lib.tab)
-    $('#shelf-manage').classList.toggle('hidden', !sh)
-    if (sh) $('#shelf-manage').innerHTML = `<span class="mut">رف من رفوفك. أضف إليه الكتب من قائمة أي كتاب.</span>
-        <button class="flat" data-sm="rename" style="min-height:36px">إعادة تسمية</button><button class="flat" data-sm="del" style="min-height:36px">حذف الرف</button>`
 }
 
 // the folder a book came from, for "sort by folder"
@@ -325,7 +438,7 @@ function renderLib() {
         folder: (a, b) => a.title.localeCompare(b.title, 'ar'),
     }[$('#lib-sort').value]
     list.sort(by)
-    renderHero(); renderShelf()
+    renderHero(); renderRecent(); renderShelf()
     const grid = $('#grid')
     if ($('#lib-sort').value === 'folder' && list.length) {
         const groups = new Map()
@@ -361,13 +474,15 @@ $('#grid').addEventListener('click', e => {
 })
 // long press on a card opens its menu
 let lpT
-$('#library').addEventListener('pointerdown', e => {
+for (const page of ['#library', '#world']) $(page).addEventListener('pointerdown', e => {
     const card = e.target.closest('.book, .spine'); if (!card) return
     lpT = setTimeout(() => { lpT = 'fired'; bookMenu(books.find(b => b.id === card.dataset.id)) }, 600)
 })
-for (const ev of ['pointerup', 'pointercancel', 'pointermove']) $('#library').addEventListener(ev, e => { if (ev !== 'pointermove' || Math.abs(e.movementY) > 4) { if (lpT !== 'fired') clearTimeout(lpT) } })
-$('#library').addEventListener('click', e => { if (lpT === 'fired') { e.stopPropagation(); e.preventDefault(); lpT = null } }, true)
-$('#library').addEventListener('contextmenu', e => e.preventDefault())
+for (const page of ['#library', '#world']) for (const ev of ['pointerup', 'pointercancel', 'pointermove']) $(page).addEventListener(ev, e => { if (ev !== 'pointermove' || Math.abs(e.movementY) > 4) { if (lpT !== 'fired') clearTimeout(lpT) } })
+for (const page of ['#library', '#world']) {
+    $(page).addEventListener('click', e => { if (lpT === 'fired') { e.stopPropagation(); e.preventDefault(); lpT = null } }, true)
+    $(page).addEventListener('contextmenu', e => e.preventDefault())
+}
 
 $('#tabs').addEventListener('click', e => {
     const t = e.target.closest('[data-tab]')?.dataset.tab
@@ -424,7 +539,7 @@ function bookMenu(b) {
         ${b.missing ? '' : row('open', 'play', b.opened ? 'تابع القراءة' : 'ابدأ القراءة', b.page ? `صفحة ${b.page}` : '')}
         ${b.opened && !b.missing ? row('restart', 'restart', 'ابدأ من البداية') : ''}
         ${row('pin', 'pin', b.pinned ? 'إزالة من الرف' : 'تثبيت على الرف')}
-        ${row('shelf', 'shelf', 'إضافة إلى رف', shelfNames)}
+        ${row('shelf', 'shelf', 'الرفوف', shelfNames || 'ضعه على رف')}
         ${row('done', 'check', isDone(b) ? 'تعليم كغير مقروء' : 'تعليم كمقروء')}
         ${b.notes.length || b.marks.length ? row('export', 'export', 'تصدير التظليل والعلامات', `${b.notes.length + b.marks.length}`) : ''}
         ${fxl ? row('dir', 'swap', 'اتجاه الصفحات', b.dir === 'ltr' ? 'من اليسار' : b.dir === 'rtl' ? 'من اليمين' : 'تلقائي') : ''}
@@ -454,7 +569,7 @@ function bookMenu(b) {
 let hiddenBooks = LS.get('hiddenBooks', [])
 
 function shelfPicker(b) {
-    const draw = () => modal(`<h3>إضافة «${esc(b.title)}» إلى رف</h3>
+    const draw = () => modal(`<h3>على أي رف تضع «${esc(b.title)}»؟</h3><p class="mut" style="margin:0 0 6px;font-size:14px">يمكن أن يكون الكتاب على أكثر من رف.</p>
         ${shelves.map(s => `<div class="check ${b.shelves?.includes(s.id) ? 'on' : ''}" data-s="${s.id}"><i>${b.shelves?.includes(s.id) ? '✓' : ''}</i>${esc(s.name)}</div>`).join('') || '<p class="mut">لا رفوف بعد.</p>'}
         <div class="acts"><button data-a="new"><svg class="i"><use href="#i-plus"/></svg>رف جديد</button><button class="solid" data-a="x">تم</button></div>`, box => {
         box.onclick = e => {
@@ -525,6 +640,7 @@ function appSettings() {
         <div class="group-title">المكتبة</div>
         ${A ? switchRow('autoScan', 'مسح الجهاز عند كل تشغيل', 'يجد الكتب الجديدة وحده ويعلّم المحذوفة "مفقود".') : ''}
         ${switchRow('openLast', 'فتح آخر كتاب عند تشغيل التطبيق', 'يبدأ مباشرة من الصفحة التي توقفت عندها.')}
+        ${switchRow('autoNight', 'الوضع الليلي التلقائي', `من ${S.nightFrom}:00 إلى ${S.nightTo}:00. الساعات والدفء والتعتيم من زر الإضاءة داخل الكتاب.`)}
         <button class="act" data-a="scan"><svg class="i"><use href="#i-scan"/></svg>مسح الجهاز الآن</button>
         ${A ? '<button class="act" data-a="folder"><svg class="i"><use href="#i-plus"/></svg>إضافة مجلد بعينه<small>من بطاقة ذاكرة أو تخزين سحابي</small></button>' : ''}
         ${missing ? `<button class="act" data-a="missing"><svg class="i"><use href="#i-close"/></svg>إزالة الكتب المفقودة<small>${missing}</small></button>` : ''}
@@ -538,7 +654,7 @@ function appSettings() {
         <div class="acts"><button data-a="wa">تواصل مع المطور</button><button class="solid" data-a="x">إغلاق</button></div>`, box => {
         box.onclick = e => {
             const sw = e.target.closest('[data-sw]')?.dataset.sw
-            if (sw) { S[sw] = !S[sw]; saveSettings(); appSettings(); if (sw === 'autoScan' && S.autoScan) startScan(true); return }
+            if (sw) { S[sw] = !S[sw]; saveSettings(); appSettings(); if (sw === 'autoScan' && S.autoScan) startScan(true); if (sw === 'autoNight') { autoWas = null; autoNightTick() } return }
             const a = e.target.closest('[data-a]')?.dataset.a
             if (a === 'x') closeModal()
             if (a === 'wa') openUrl('https://wa.me/963968744241')
@@ -590,7 +706,7 @@ function watchOpen(seq, b) {
     setTimeout(() => {
         if (seq !== openSeq || $('#busy').classList.contains('hidden')) return
         busy(false); closeView()
-        $('#reader').classList.add('hidden'); $('#library').classList.remove('hidden')
+        $('#reader').classList.add('hidden'); showHome()
         const v = chromeVer()
         const err = [...(window.__errors?.slice(-3) || []), ...(window.__frameLog || []), A?.navLog?.() || ''].filter(Boolean).join(' | ').slice(0, 400)
         b.err = `توقف عند: ${stage}${err ? '، ' + err : ''}`.slice(0, 300); saveBooks()
@@ -642,7 +758,7 @@ async function openBook(b) {
         if (S.spread === 'single') book.rendition = { ...(book.rendition || {}), spread: 'none' }
     }
     // the reader is shown (under the busy cover) before layout, so the page has a real size to paginate into
-    $('#library').classList.add('hidden'); $('#reader').classList.remove('hidden')
+    hideHome(); $('#reader').classList.remove('hidden')
     appliedScale = 0; scrollBound = false; edge = 'top'
     view = document.createElement('foliate-view')
     $('#view-wrap').append(view)
@@ -655,14 +771,14 @@ async function openBook(b) {
         await view.init({ lastLocation: b.loc || null, showTextStart: !b.loc })
     } catch (e) {
         closeView(); busy(false); openSeq++
-        $('#reader').classList.add('hidden'); $('#library').classList.remove('hidden')
+        $('#reader').classList.add('hidden'); showHome()
         modal(`<h3>تعذر عرض الكتاب</h3><p>${esc(e?.message || e)}</p><div class="acts"><button onclick="document.getElementById('modal').classList.add('hidden')">حسنا</button></div>`)
         return
     }
     if (seq !== openSeq) return
     stage = 'تم'
     b.opened = Date.now(); b.err = undefined; saveBooks()
-    $('#library').classList.add('hidden'); $('#reader').classList.remove('hidden')
+    hideHome(); $('#reader').classList.remove('hidden')
     $('#r-title').textContent = b.title
     hideChrome()
     busy(false)
@@ -670,6 +786,7 @@ async function openBook(b) {
     if (S.light != null) A?.setBrightness(S.light / 100)
     A?.lockRotation(!!S.rotLock); $('#r-rot').classList.toggle('lock-on', !!S.rotLock)
     lastTurn = Date.now()
+    applyAutoLight()
     tickClock(); clockT = setInterval(tickClock, 30000)
     $('#selbar [data-act="hl"]').classList.toggle('hidden', isFXL)
     $('#selbar [data-act="note"]').classList.toggle('hidden', isFXL)
@@ -684,8 +801,8 @@ function closeReader() {
     saveBooks()
     closeView(); closeSheets(); hideChrome(); hideSel()
     clearInterval(clockT)
-    A?.setReading(false, false); A?.setBrightness(-1); A?.lockRotation(false)
-    $('#reader').classList.add('hidden'); $('#library').classList.remove('hidden')
+    A?.setReading(false, false); A?.setAutoLight?.(false); A?.setBrightness(-1); A?.lockRotation(false); luxDim = 0; applyTheme()
+    $('#reader').classList.add('hidden'); showHome()
     cur = null
     renderLib(); metaQueue()
 }
@@ -862,10 +979,10 @@ function tickClock() {
 
 // chrome & sheets
 const sheets = ['#sh-nav', '#sh-search', '#sh-aa']
-const anyOpen = () => sheets.some(s => !$(s).classList.contains('hidden')) || !$('#topbar').classList.contains('hidden') || !$('#lightpop').classList.contains('hidden')
+const anyOpen = () => sheets.some(s => !$(s).classList.contains('hidden')) || !$('#topbar').classList.contains('hidden')
 function toggleChrome() { $('#topbar').classList.contains('hidden') ? showChrome() : hideChrome() }
 function showChrome() { $('#topbar').classList.remove('hidden'); $('#bottombar').classList.remove('hidden') }
-function hideChrome() { $('#topbar').classList.add('hidden'); $('#bottombar').classList.add('hidden'); $('#lightpop').classList.add('hidden') }
+function hideChrome() { $('#topbar').classList.add('hidden'); $('#bottombar').classList.add('hidden') }
 function openSheet(id) { closeSheets(); hideChrome(); $(id).classList.remove('hidden'); $('#dim-shade').classList.remove('hidden') }
 function closeSheets() { for (const s of sheets) $(s).classList.add('hidden'); $('#dim-shade').classList.add('hidden') }
 $('#dim-shade').onclick = closeSheets
@@ -876,13 +993,7 @@ $('#r-search').onclick = () => { openSheet('#sh-search'); setTimeout(() => $('#q
 $('#r-aa').onclick = () => { openSheet('#sh-aa'); renderAa() }
 $('#r-night').onclick = toggleDayNight
 $('#r-mark').onclick = toggleMark
-$('#r-light').onclick = () => {
-    const p = $('#lightpop'); p.classList.toggle('hidden')
-    $('#light').value = S.light ?? 50; $('#lv').textContent = !A ? 'متاحة في التطبيق' : S.light == null ? 'النظام' : S.light + '%'
-}
-$('#light').addEventListener('input', e => { S.light = +e.target.value; $('#lv').textContent = S.light + '%'; A?.setBrightness(S.light / 100) })
-$('#light').addEventListener('change', saveSettings)
-$('#light-sys').onclick = () => { S.light = null; saveSettings(); A?.setBrightness(-1); $('#lv').textContent = 'النظام' }
+$('#r-light').onclick = () => { aaTab[isFXL ? 'fxl' : 'flow'] = 'light'; openSheet('#sh-aa'); renderAa() }
 $('#r-rot').onclick = () => {
     S.rotLock = !S.rotLock; saveSettings(); A?.lockRotation(S.rotLock)
     $('#r-rot').classList.toggle('lock-on', S.rotLock); toast(S.rotLock ? 'قُفل دوران الشاشة على الاتجاه الحالي' : 'الدوران حر')
@@ -1095,12 +1206,15 @@ function fxlFilter() {
     if (t === 'sepia') return `${g}${c} sepia(.7) brightness(.92)`
     if (cur?.fmt === 'CBZ') return `${g}${c} brightness(.62)`
     if (t === 'charcoal') return `${g}${c} invert(.86) sepia(.1)`
+    if (t === 'inknight') return `${g}${c} invert(.89) sepia(.22) brightness(.78)`
+    if (t === 'amber') return `${g}${c} invert(.9) sepia(1) saturate(1.25) hue-rotate(-6deg) brightness(.72)`
     if (t === 'twilight') return `${g}${c} invert(.83) sepia(.25) hue-rotate(185deg) saturate(.7)`
     if (t === 'console') return `${g}${c} invert(1) brightness(.72) sepia(1) hue-rotate(50deg) saturate(.6)`
     return `${g}${c} invert(1) brightness(.74)`
 }
 function bookCSS() {
-    const T = THEMES[S.theme], day = isDay(S.theme)
+    const T0 = THEMES[S.theme], day = isDay(S.theme)
+    const T = { ...T0, fg: S.tcon < 100 ? `color-mix(in srgb, ${T0.fg} ${S.tcon}%, ${T0.bg})` : T0.fg }
     const fam = { amiri: "'Amiri', serif", naskh: "'Naskh', serif", sans: 'system-ui, sans-serif' }[S.font]
     const faces = fam ? `@font-face{font-family:'Amiri';src:url(${ROOT}fonts/Amiri-Regular.ttf)}@font-face{font-family:'Amiri';font-weight:700;src:url(${ROOT}fonts/Amiri-Bold.ttf)}
         @font-face{font-family:'Naskh';src:url(${ROOT}fonts/NotoNaskhArabic-Regular.ttf)}@font-face{font-family:'Naskh';font-weight:700;src:url(${ROOT}fonts/NotoNaskhArabic-Bold.ttf)}` : ''
@@ -1111,7 +1225,8 @@ function bookCSS() {
     return `@namespace epub "http://www.idpf.org/2007/ops";
     ${faces}
     html { color-scheme: ${day ? 'light' : 'dark'}; background: ${T.bg} !important; color: ${T.fg} !important; font-size: ${S.size}% !important }
-    body { background: transparent !important; color: ${T.fg} !important; line-height: ${S.lh} !important; ${stroke ? `-webkit-text-stroke: ${stroke}px ${T.fg};` : ''} }
+    body { background: transparent !important; color: ${T.fg} !important; line-height: ${S.lh} !important; ${stroke ? `-webkit-text-stroke: ${stroke}px ${T.fg};` : ''}
+        -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; ${S.eink ? `text-shadow: 0 0 .4px ${T.fg};` : ''} }
     body * { color: inherit !important; background-color: transparent !important; border-color: ${T.mut} !important }
     p, li, blockquote, dd, div, span { line-height: inherit !important }
     ${fam ? `body, body *:not(code):not(pre) { font-family: ${fam} !important }` : ''}
@@ -1273,16 +1388,32 @@ function seg(key, opts, label, help = '', val = S[key]) {
 const slider = (id, label, val, min, max, stepV, shown, help = '') => `<div class="setting"><label>${label}: <b id="${id}-v">${shown}</b></label>
     <div class="row"><button class="flat" data-nudge="${id}" data-d="-1" aria-label="أقل">−</button><input type="range" id="${id}" min="${min}" max="${max}" step="${stepV}" value="${val}" class="grow"><button class="flat" data-nudge="${id}" data-d="1" aria-label="أكثر">+</button></div>${help ? `<small>${help}</small>` : ''}</div>`
 let aaTab = { fxl: 'zoom', flow: 'text' }
+const themeBtn = ([k, t]) => `<button data-v="${k}" class="theme-btn ${S.theme === k ? 'on' : ''}"><i style="background:${t.bg};color:${t.fg}"><span>أبجد</span><em style="background:${t.fg}"></em><em style="background:${t.fg}"></em></i>${t.name}</button>`
 function renderAa() {
     const kind = isFXL ? 'fxl' : 'flow'
-    const tabs = isFXL ? [['zoom', 'التكبير'], ['page', 'الصفحة'], ['look', 'الألوان']] : [['text', 'النص'], ['page', 'الصفحة'], ['look', 'الألوان']]
+    const tabs = isFXL ? [['zoom', 'التكبير'], ['page', 'الصفحة'], ['look', 'الأنماط'], ['light', 'الإضاءة']] : [['text', 'النص'], ['page', 'الصفحة'], ['look', 'الأنماط'], ['light', 'الإضاءة']]
     $('#aa-tabs').innerHTML = tabs.map(([k, t]) => `<button data-aatab="${k}" class="${aaTab[kind] === k ? 'on' : ''}">${t}</button>`).join('')
     const tab = aaTab[kind]
     let html = ''
-    if (tab === 'look') {
-        html = `<div class="setting"><label>نمط القراءة</label><div class="seg" data-key="theme">${Object.entries(THEMES).map(([k, t]) =>
-            `<button data-v="${k}" class="theme-btn ${S.theme === k ? 'on' : ''}"><i style="background:${t.bg};color:${t.fg}">ب</i>${t.name}</button>`).join('')}</div>
-            <small>زر القمر في الشريط العلوي يبدّل بين آخر نمط نهاري وآخر نمط ليلي.</small></div>
+    if (tab === 'light') {
+        const hours = Array.from({ length: 24 }, (_, h) => h)
+        const hsel = (id, v) => `<select id="${id}">${hours.map(h => `<option value="${h}" ${h === v ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}</select>`
+        html = `<div class="cols2"><div>
+            <div class="setting"><label>إضاءة الشاشة: <b id="light-v">${S.light == null ? 'النظام' : S.light + '%'}</b></label>
+                <div class="row"><button class="flat" data-nudge="light" data-d="-1" aria-label="أقل">−</button><input type="range" id="light" min="1" max="100" step="1" value="${S.light ?? 50}" class="grow"><button class="flat" data-nudge="light" data-d="1" aria-label="أكثر">+</button></div>
+                <button class="flat" data-a="syslight" style="min-height:36px;padding:2px 0">${S.light == null ? 'ضبط الإضاءة يدويا' : 'العودة إلى إضاءة النظام'}</button></div>
+            ${slider('warm', `دفء الضوء (${isDay(S.theme) ? 'للنهار' : 'لليل'})`, warmNow(), 0, 100, 5, warmNow() + '%', 'ضوء كهرماني كإضاءة قارئات الحبر الدافئة. يُحفظ دفء النهار والليل كل على حدة.')}
+            ${A ? `<div class="switch ${S.autoLight ? 'on' : ''}" data-sw="autoLight"><div class="grow">إضاءة تلقائية حسب ضوء الغرفة<small>يقرأ حساس الضوء في الجهاز ويضبط الإضاءة وحده كقارئات الحبر الحديثة، ويعتم أكثر في الظلام.</small></div><i></i></div>` : ''}
+            ${slider('dim', 'تعتيم إضافي', S.dim, 0, 80, 5, S.dim + '%', 'يعتم الشاشة أكثر من أقل إضاءة يسمح بها الجهاز، للقراءة في الظلام التام.')}</div>
+            <div>${slider('tcon', 'تباين النص', S.tcon, 55, 100, 5, S.tcon + '%', 'خفّضه ليلا: نص أهدأ يقل معه الوهج حول الحروف. للكتب النصية.')}
+            <div class="switch ${S.autoNight ? 'on' : ''}" data-sw="autoNight"><div class="grow">الوضع الليلي التلقائي<small>ينتقل إلى نمطك الليلي (${THEMES[S.night]?.name || ''}) ويعود للنهاري في الوقت الذي تحدده.</small></div><i></i></div>
+            <div class="row" style="padding:10px 0"><span class="mut">من</span>${hsel('nightFrom', S.nightFrom)}<span class="mut">إلى</span>${hsel('nightTo', S.nightTo)}</div></div></div>`
+    } else if (tab === 'look') {
+        html = `<div class="setting"><label>أنماط النهار</label><div class="seg themes" data-key="theme">${Object.entries(THEMES).filter(([, t]) => t.day).map(themeBtn).join('')}</div></div>
+            <div class="setting"><label>أنماط الليل</label><div class="seg themes" data-key="theme">${Object.entries(THEMES).filter(([, t]) => !t.day).map(themeBtn).join('')}</div>
+            <small>للقراءة في الظلام: "حبر الليل" تباين منخفض ورمادي دافئ مثل قارئ الحبر ليلا، و"كهرماني" بلا ضوء أزرق تقريبا. زر القمر يبدّل بين آخر نمط نهاري وآخر نمط ليلي.</small></div>
+            <div class="switch ${S.eink ? 'on' : ''}" data-sw="eink"><div class="grow">محاكاة شاشة الحبر<small>16 درجة رمادي فقط كلوح الحبر الحقيقي، مع انتشار خفيف للحبر حول الحروف. تعمل في الأنماط الرمادية: ورق الحبر، حبر فحمي، أسود، حبر الليل.</small></div><i></i></div>
+            <div class="switch ${S.front ? 'on' : ''}" data-sw="front"><div class="grow">الإضاءة الأمامية<small>ضوء ناعم يسقط من أسفل الشاشة على الورق كما في القارئات ذات الإضاءة الأمامية.</small></div><i></i></div>
             <div class="cols2"><div>${seg('grain', [[0, 'بلا'], [1, 'خفيف'], [2, 'متوسط'], [3, 'واضح']], 'ملمس الورق')}
             ${seg('flash', [[0, 'بلا'], [1, 'كل صفحة'], [3, 'كل 3'], [6, 'كل 6'], [10, 'كل 10']], 'وميض التحديث', 'يقلد وميض شاشة الحبر. اتركه "بلا" ليلا.')}</div>
             <div>${A ? seg('vol', [[true, 'مفعّلة'], [false, 'معطلة']], 'أزرار الصوت لتقليب الصفحات') : ''}</div></div>`
@@ -1323,6 +1454,12 @@ $('#aa-tabs').addEventListener('click', e => {
     if (t) { aaTab[isFXL ? 'fxl' : 'flow'] = t; renderAa() }
 })
 $('#aa-body').addEventListener('click', e => {
+    if (e.target.closest('[data-a="syslight"]')) {
+        if (S.light == null) { S.light = 50; A?.setBrightness(.5) } else { S.light = null; A?.setBrightness(-1) }
+        saveSettings(); return renderAa()
+    }
+    const sw = e.target.closest('[data-sw]')?.dataset.sw
+    if (sw) { S[sw] = !S[sw]; saveSettings(); autoWas = null; autoNightTick(); applyAutoLight(); applyTheme(); applyRenderer(); return renderAa() }
     const zm = e.target.closest('[data-zmode]')?.dataset.zmode
     if (zm) return setZoom({ mode: zm, ...(zm === 'custom' ? { zoom: Math.max(1.25, curScale() / fitScale()) } : {}) })
     const zs = e.target.closest('[data-zstep]')?.dataset.zstep
@@ -1351,12 +1488,18 @@ $('#aa-body').addEventListener('click', e => {
 $('#aa-body').addEventListener('input', e => {
     const id = e.target.id, v = +e.target.value
     if (id === 'zoom') { $('#zoom-v').textContent = v + '%'; clearTimeout(applyT); applyT = setTimeout(() => setZoom({ mode: 'custom', zoom: v / 100 }), 150); return }
-    if (!['size', 'side', 'vmar', 'contrast'].includes(id)) return
+    if (id === 'light') { S.light = v; $('#light-v').textContent = v + '%'; A?.setBrightness(v / 100); return }
+    if (!['size', 'side', 'vmar', 'contrast', 'warm', 'dim', 'tcon'].includes(id)) return
     S[id] = v
-    $('#' + id + '-v').textContent = id === 'size' || id === 'side' ? v + '%' : id === 'vmar' ? v + ' بكسل' : v.toFixed(2)
+    $('#' + id + '-v').textContent = id === 'vmar' ? v + ' بكسل' : id === 'contrast' ? v.toFixed(2) : v + '%'
+    if (id === 'warm') { S[isDay(S.theme) ? 'warm' : 'warmN'] = v; return applyTheme() }
+    if (id === 'dim') return applyTheme()
     applySoon()
 })
-$('#aa-body').addEventListener('change', e => { if (e.target.type === 'range' && e.target.id !== 'zoom') saveSettings() })
+$('#aa-body').addEventListener('change', e => {
+    if (e.target.type === 'range' && e.target.id !== 'zoom') saveSettings()
+    if (e.target.id === 'nightFrom' || e.target.id === 'nightTo') { S[e.target.id] = +e.target.value; saveSettings(); autoWas = null; autoNightTick() }
+})
 function settingsChanged() {
     saveSettings(); applyTheme(); applyRenderer(); renderAa()
     A?.setReading(!!view, S.vol)
@@ -1406,15 +1549,19 @@ window.app = {
         if (!$('#selbar').classList.contains('hidden')) { selCtx?.doc.getSelection()?.removeAllRanges(); hideSel(); return true }
         if (view && anyOpen()) { closeSheets(); hideChrome(); return true }
         if (view) { closeReader(); return true }
+        if (homePage === 'world' && worldOpen) { worldOpen = null; renderShelf(); return true }
+        if (homePage === 'world') { goHome('library'); return true }
         return false
     },
     pause() { saveBooks() },
+    lux(v) { onLux(+v) },
 }
 window.addEventListener('pagehide', saveBooks)
 window.addEventListener('error', e => console.error(e.error || e.message))
 window.addEventListener('unhandledrejection', e => console.error(e.reason))
 
 // ---------- start ----------
+autoNightTick()
 applyTheme()
 renderLib()
 const pending = A?.ready?.()

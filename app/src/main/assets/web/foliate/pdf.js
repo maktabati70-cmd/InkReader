@@ -162,20 +162,22 @@ export const makePDF = async file => {
         size: 1000,
     }))
     book.isExternal = uri => /^\w+:/i.test(uri)
+    // many Arabic PDFs carry outline entries whose destination is missing, a raw page
+    // number, or a web link: none of them may stop the book from opening
+    const destIndex = async href => {
+        try {
+            const parsed = JSON.parse(href)
+            const dest = typeof parsed === 'string' ? await pdf.getDestination(parsed) : parsed
+            if (!Array.isArray(dest) || dest[0] == null) return null
+            if (typeof dest[0] === 'number') return dest[0]
+            return await pdf.getPageIndex(dest[0])
+        } catch { return null }
+    }
     book.resolveHref = async href => {
-        const parsed = JSON.parse(href)
-        const dest = typeof parsed === 'string'
-            ? await pdf.getDestination(parsed) : parsed
-        const index = await pdf.getPageIndex(dest[0])
-        return { index }
+        const index = await destIndex(href)
+        return index == null ? null : { index }
     }
-    book.splitTOCHref = async href => {
-        const parsed = JSON.parse(href)
-        const dest = typeof parsed === 'string'
-            ? await pdf.getDestination(parsed) : parsed
-        const index = await pdf.getPageIndex(dest[0])
-        return [index, null]
-    }
+    book.splitTOCHref = async href => [await destIndex(href), null]
     book.getTOCFragment = doc => doc.documentElement
     book.getCover = async () => renderPage(await pdf.getPage(1), true)
     book.destroy = () => pdf.destroy()

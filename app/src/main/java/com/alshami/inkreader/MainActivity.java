@@ -9,6 +9,10 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
@@ -65,6 +69,44 @@ public class MainActivity extends Activity {
     private volatile String pending;
     private volatile boolean jsReady, reading, volKeys;
     private volatile String pendingSave;
+
+    // ambient light sensor: smoothed lux sent to the reader every 2 seconds while reading
+    private SensorManager sensors;
+    private float lux = -1;
+    private long luxSent;
+    private boolean luxOn;
+    private final SensorEventListener luxListener = new SensorEventListener() {
+        @Override
+        public void onSensorChanged(SensorEvent e) {
+            float v = e.values[0];
+            lux = lux < 0 ? v : lux * 0.8f + v * 0.2f;
+            long now = System.currentTimeMillis();
+            if (now - luxSent > 2000) {
+                luxSent = now;
+                callJs("lux", String.valueOf(lux));
+            }
+        }
+
+        @Override
+        public void onAccuracyChanged(Sensor s, int a) {
+        }
+    };
+
+    private void setLux(boolean on) {
+        if (sensors == null) sensors = (SensorManager) getSystemService(SENSOR_SERVICE);
+        if (sensors == null) return;
+        Sensor s = sensors.getDefaultSensor(Sensor.TYPE_LIGHT);
+        if (on && s != null && !luxOn) {
+            lux = -1;
+            luxSent = 0;
+            luxOn = sensors.registerListener(luxListener, s, SensorManager.SENSOR_DELAY_NORMAL);
+        } else if (!on && luxOn) {
+            sensors.unregisterListener(luxListener);
+            luxOn = false;
+        }
+    }
+
+    private boolean luxWanted;
     private final StringBuilder navLog = new StringBuilder();
 
     private void logNav(String s) {
@@ -348,6 +390,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (luxWanted) setLux(true);
         if (jsReady) callJs("resume", "");
     }
 
@@ -496,10 +539,12 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         callJs("pause", "");
+        setLux(false);
     }
 
     @Override
     protected void onDestroy() {
+        setLux(false);
         io.shutdownNow();
         web.destroy();
         super.onDestroy();
@@ -553,6 +598,12 @@ public class MainActivity extends Activity {
                     callJs("onScan", JSONObject.quote(treeUri) + ",[]," + JSONObject.quote("لا صلاحية للوصول، أضف المجلد من جديد"));
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void setAutoLight(boolean on) {
+            luxWanted = on;
+            runOnUiThread(() -> setLux(on));
         }
 
         @JavascriptInterface

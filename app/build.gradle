@@ -10,8 +10,8 @@ android {
         applicationId 'com.alshami.inkreader'
         minSdk 26
         targetSdk 34
-        versionCode 8
-        versionName '1.2.2'
+        versionCode 10
+        versionName '1.3.1'
     }
 
     signingConfigs {
