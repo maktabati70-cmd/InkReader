@@ -53,14 +53,14 @@ addEventListener('unhandledrejection', e => __errors.push(String(e.reason?.messa
 @font-face { font-family: 'Naskh'; src: url(fonts/NotoNaskhArabic-Bold.ttf); font-weight: 700 }
 
 /* ink on e-paper: no accent colour, no gradients, no shadows */
-:root[data-theme="paper"]    { --bg: #e4e3de; --fg: #1f1e1c; --mut: #5e5c57; --line: #1f1e1c; --soft: #d3d1cb; --hair: #bdbbb4; }
-:root[data-theme="charcoal"] { --bg: #252420; --fg: #d2cdc2; --mut: #8f8a80; --line: #a39e93; --soft: #33322d; --hair: #45433d; }
-:root[data-theme="black"]    { --bg: #000;    --fg: #bdbdbd; --mut: #7a7a7a; --line: #8a8a8a; --soft: #161616; --hair: #2a2a2a; }
-:root[data-theme="sepia"]    { --bg: #e9dfc9; --fg: #3a2f22; --mut: #7a6a55; --line: #3a2f22; --soft: #ddd0b4; --hair: #c9b998; }
-:root[data-theme="inknight"] { --bg: #1c1b19; --fg: #aaa497; --mut: #6f6a61; --line: #6f6a61; --soft: #262522; --hair: #302e2a; }
-:root[data-theme="amber"]    { --bg: #17120d; --fg: #c49a6c; --mut: #7a6046; --line: #7a6046; --soft: #221a12; --hair: #2e2318; }
-:root[data-theme="twilight"] { --bg: #2b2f37; --fg: #c9ccd3; --mut: #878c97; --line: #878c97; --soft: #343943; --hair: #3d434e; }
-:root[data-theme="console"]  { --bg: #0d110d; --fg: #8fb08a; --mut: #5b7257; --line: #5b7257; --soft: #161d16; --hair: #223022; }
+:root[data-theme="paper"] { --bg: #e5e3dc; --fg: #1d1c1a; --mut: #656461; --line: #1d1c1a; --soft: #d8d7d0; --hair: #c7c5bf; }
+:root[data-theme="charcoal"] { --bg: #23221f; --fg: #c7c3b8; --mut: #7a7871; --line: #9c988e; --soft: #2e2d2a; --hair: #3e3d38; }
+:root[data-theme="black"] { --bg: #000000; --fg: #a5a5a5; --mut: #626262; --line: #7f7f7f; --soft: #0e0e0e; --hair: #212121; }
+:root[data-theme="sepia"] { --bg: #e7dbc1; --fg: #2f2417; --mut: #6a604e; --line: #2f2417; --soft: #dcd0b7; --hair: #cdc1a9; }
+:root[data-theme="inknight"] { --bg: #1a1917; --fg: #a0998c; --mut: #68655c; --line: #68655c; --soft: #262421; --hair: #36342f; }
+:root[data-theme="amber"] { --bg: #14100b; --fg: #bb8e5a; --mut: #775b3a; --line: #775b3a; --soft: #211a11; --hair: #332719; }
+:root[data-theme="twilight"] { --bg: #292d35; --fg: #c2c6ce; --mut: #7f838b; --line: #7f838b; --soft: #343840; --hair: #43474f; }
+:root[data-theme="console"] { --bg: #0b0f0b; --fg: #83ab7d; --mut: #516a4d; --line: #516a4d; --soft: #151b14; --hair: #212c20; }
 :root { --serif: 'Amiri', 'Naskh', serif; --sans: system-ui, 'Naskh', sans-serif }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent }
@@ -89,6 +89,10 @@ svg.i { width: 24px; height: 24px; stroke: currentColor; fill: none; stroke-widt
   mix-blend-mode: multiply }
 :root[data-dark="1"] #grain { mix-blend-mode: screen; filter: invert(1) }
 #flash { position: fixed; inset: 0; z-index: 60; pointer-events: none; display: none }
+#wipe { position: fixed; inset: 0; z-index: 45; pointer-events: none; display: none; background: var(--bg); will-change: transform }
+#wipe::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 18px; background: linear-gradient(var(--fg), transparent); opacity: .2 }
+#wipe.run { display: block; animation: inkwipe 210ms steps(7, end) 45ms both }
+@keyframes inkwipe { from { transform: translateY(0) } to { transform: translateY(101%) } }
 #warmlayer { position: fixed; inset: 0; z-index: 51; pointer-events: none; opacity: 0; background: #ff9b3d; mix-blend-mode: multiply }
 #frontlight { position: fixed; inset: 0; z-index: 50; pointer-events: none; transition: opacity .3s;
   background: radial-gradient(130% 60% at 50% 112%, rgba(255,250,238,.10), transparent 62%), linear-gradient(to top, transparent 55%, rgba(0,0,0,.035));
@@ -433,9 +437,13 @@ dl.info dt { color: var(--mut) } dl.info dd { margin: 0; word-break: break-all }
 
 <div id="grain"></div>
 <div id="flash"></div>
+<div id="wipe"></div>
 <div id="frontlight"></div>
 <div id="warmlayer"></div>
 <!-- e-paper: grey only, quantised to the 16 levels of an e-ink panel -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="pdfmap" color-interpolation-filters="sRGB">
+  <feComponentTransfer><feFuncR id="pm-r" type="table" tableValues="0 1"/><feFuncG id="pm-g" type="table" tableValues="0 1"/><feFuncB id="pm-b" type="table" tableValues="0 1"/></feComponentTransfer>
+</filter></svg>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="eink" color-interpolation-filters="sRGB">
   <feColorMatrix type="saturate" values="0"/>
   <feComponentTransfer>

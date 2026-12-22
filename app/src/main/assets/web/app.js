@@ -4,7 +4,7 @@ import { Overlayer } from './foliate/overlayer.js'
 const $ = s => document.querySelector(s)
 const A = window.Android || null          // native bridge (absent in a desktop browser)
 const ROOT = new URL('./', location.href).href
-const VERSION = '1.3.1'
+const VERSION = '1.4.0'
 
 // ---------- storage ----------
 const LS = {
@@ -13,7 +13,7 @@ const LS = {
 }
 const DEFAULTS = { theme: 'paper', font: 'book', size: 110, lh: 1.7, gap: 'm', justify: true, bold: 0, cols: 'two',
     grain: 1, flash: 0, contrast: 1.15, gray: true, vol: true, autoScan: true, openLast: false, light: null, rotLock: false,
-    align: 'justify', side: 6, vmar: 40, indent: 'book', pspace: 'book', flow: 'paginated', day: 'paper', night: 'inknight', warm: 0, warmN: 30, dim: 0, tcon: 100, eink: true, front: true, autoLight: false, autoNight: false, nightFrom: 20, nightTo: 6, zoomMode: 'fit-page', spread: 'auto' }
+    align: 'justify', side: 6, vmar: 40, indent: 'book', pspace: 'book', flow: 'paginated', day: 'paper', night: 'inknight', warm: 0, warmN: 30, dim: 0, tcon: 100, eink: true, front: true, turnFx: 'wipe', autoLight: false, autoNight: false, nightFrom: 20, nightTo: 6, zoomMode: 'fit-page', spread: 'auto' }
 const S = { ...DEFAULTS, ...LS.get('settings', {}) }
 if (S.justify === false && !LS.get('settings', {}).align) S.align = 'start'
 let books = LS.get('books', [])
@@ -23,15 +23,16 @@ const saveBooks = () => { LS.set('books', books); if (typeof day !== 'undefined'
 let saveT
 const saveSoon = () => { clearTimeout(saveT); saveT = setTimeout(saveBooks, 800) }
 
+// calibrated: day text 11-13:1, night 6-9:1 (WCAG ratio), secondary text 3-4.6:1; night text never pure white (no halation)
 const THEMES = {
-    paper:    { bg: '#e4e3de', fg: '#1f1e1c', mut: '#5e5c57', hl: '#3c3a34', sel: 'rgba(60,58,52,.3)', name: 'ورق الحبر', day: true },
-    sepia:    { bg: '#e9dfc9', fg: '#3a2f22', mut: '#7a6a55', hl: '#5a4630', sel: 'rgba(90,70,48,.3)', name: 'سيبيا', day: true },
-    charcoal: { bg: '#252420', fg: '#d2cdc2', mut: '#8f8a80', hl: '#e6e0d2', sel: 'rgba(220,214,200,.3)', name: 'حبر فحمي' },
-    black:    { bg: '#000000', fg: '#bdbdbd', mut: '#7a7a7a', hl: '#d6d6d6', sel: 'rgba(200,200,200,.3)', name: 'أسود' },
-    inknight: { bg: '#1c1b19', fg: '#aaa497', mut: '#6f6a61', hl: '#d0c9ba', sel: 'rgba(200,192,176,.28)', name: 'حبر الليل' },
-    amber:    { bg: '#17120d', fg: '#c49a6c', mut: '#7a6046', hl: '#e2b98a', sel: 'rgba(196,154,108,.3)', name: 'كهرماني' },
-    twilight: { bg: '#2b2f37', fg: '#c9ccd3', mut: '#878c97', hl: '#dfe3ea', sel: 'rgba(200,205,215,.3)', name: 'الشفق' },
-    console:  { bg: '#0d110d', fg: '#8fb08a', mut: '#5b7257', hl: '#8fb08a', sel: 'rgba(143,176,138,.3)', name: 'كونسول' },
+    paper:    { bg: '#e5e3dc', fg: '#1d1c1a', mut: '#656461', hl: '#040303', sel: 'rgba(4,3,3,.28)', name: 'ورق الحبر', day: true },
+    sepia:    { bg: '#e7dbc1', fg: '#2f2417', mut: '#6a604e', hl: '#1c1206', sel: 'rgba(28,18,6,.28)', name: 'سيبيا', day: true },
+    charcoal: { bg: '#23221f', fg: '#c7c3b8', mut: '#7a7871', hl: '#e4e0d3', sel: 'rgba(228,224,211,.28)', name: 'حبر فحمي' },
+    black:    { bg: '#000000', fg: '#a5a5a5', mut: '#626262', hl: '#c0c0c0', sel: 'rgba(192,192,192,.28)', name: 'أسود' },
+    inknight: { bg: '#1a1917', fg: '#a0998c', mut: '#68655c', hl: '#c3bbab', sel: 'rgba(195,187,171,.28)', name: 'حبر الليل' },
+    amber:    { bg: '#14100b', fg: '#bb8e5a', mut: '#775b3a', hl: '#e4ad6d', sel: 'rgba(228,173,109,.28)', name: 'كهرماني' },
+    twilight: { bg: '#292d35', fg: '#c2c6ce', mut: '#7f838b', hl: '#e2e6ee', sel: 'rgba(226,230,238,.28)', name: 'الشفق' },
+    console:  { bg: '#0b0f0b', fg: '#83ab7d', mut: '#516a4d', hl: '#9bcb95', sel: 'rgba(155,203,149,.28)', name: 'كونسول' },
 }
 const isDay = t => !!THEMES[t]?.day
 const GRAY = new Set(['paper', 'charcoal', 'black', 'inknight'])
@@ -92,9 +93,10 @@ function applyTheme() {
     // frontlight warmth (amber, cuts blue) and extra dimming below the system minimum
     $('#warmlayer').style.opacity = (warmNow() / 100) * .5
     // e-paper simulation: 16 grey levels like an e-ink panel, on the grey modes only
-    $('#view-wrap').style.filter = S.eink && GRAY.has(S.theme) ? 'url(#eink)' : ''
+    wrapFilter()
     $('#frontlight').style.opacity = S.front ? 1 : 0
     $('#dimlayer').style.opacity = ((S.dim + (S.autoLight ? luxDim : 0)) / 100) * .85
+    setPdfMap()
     A?.setBg(THEMES[S.theme].bg)
 }
 // ambient light (native light sensor): brightness follows the room, on a log scale like the eye
@@ -795,7 +797,7 @@ async function openBook(b) {
 function closeView() {
     if (!view) return
     try { view.close(); view.book?.destroy?.() } catch {}
-    view.remove(); view = null; lastLoc = null; selCtx = null
+    view.remove(); view = null; lastLoc = null; selCtx = null; wrapFilter()
 }
 function closeReader() {
     saveBooks()
@@ -903,9 +905,15 @@ function step(forward) {
         }
         edge = forward ? 'top' : 'bottom'
     }
-    flashTick()
+    flashTick(); inkWipe()
     return forward ? view.next() : view.prev()
 }
+// e-ink style page change: the old page is blanked, then the new one is drawn top to bottom in a few coarse steps
+function inkWipe() {
+    if (S.turnFx !== 'wipe' || (!isFXL && S.flow === 'scrolled')) return
+    const w = $('#wipe'); w.classList.remove('run'); void w.offsetWidth; w.classList.add('run')
+}
+$('#wipe').addEventListener('animationend', () => $('#wipe').classList.remove('run'))
 function flashTick() {
     if (!S.flash || ++turns % S.flash) return
     const f = $('#flash')
@@ -1201,16 +1209,18 @@ async function pdfPageText(page, nq) {
 
 // display settings
 function fxlFilter() {
-    const g = S.gray ? 'grayscale(1) ' : '', c = `contrast(${S.contrast})`, t = S.theme
-    if (t === 'paper') return `${g}${c} sepia(.3) brightness(.895)`
-    if (t === 'sepia') return `${g}${c} sepia(.7) brightness(.92)`
-    if (cur?.fmt === 'CBZ') return `${g}${c} brightness(.62)`
-    if (t === 'charcoal') return `${g}${c} invert(.86) sepia(.1)`
-    if (t === 'inknight') return `${g}${c} invert(.89) sepia(.22) brightness(.78)`
-    if (t === 'amber') return `${g}${c} invert(.9) sepia(1) saturate(1.25) hue-rotate(-6deg) brightness(.72)`
-    if (t === 'twilight') return `${g}${c} invert(.83) sepia(.25) hue-rotate(185deg) saturate(.7)`
-    if (t === 'console') return `${g}${c} invert(1) brightness(.72) sepia(1) hue-rotate(50deg) saturate(.6)`
-    return `${g}${c} invert(1) brightness(.74)`
+    const g = S.gray ? 'grayscale(1) ' : '', c = `contrast(${S.contrast})`
+    if (cur?.fmt === 'CBZ') return isDay(S.theme) ? `${g}${c}` : `${g}${c} brightness(.62)`
+    return `${g}${c}`
+}
+// page colour mapping and the e-paper grey levels act on the whole page area (a url() filter cannot reach into the viewer's shadow parts)
+function wrapFilter() {
+    $('#view-wrap').style.filter = [S.eink && GRAY.has(S.theme) ? 'url(#eink)' : '', view && isFXL && cur?.fmt !== 'CBZ' ? 'url(#pdfmap)' : ''].filter(Boolean).join(' ')
+}
+// the page is remapped exactly: black ink becomes the theme's text colour and white paper its background
+function setPdfMap() {
+    const T = THEMES[S.theme], ch = (h, i) => (parseInt(h.slice(1 + i * 2, 3 + i * 2), 16) / 255).toFixed(3)
+    ;['r', 'g', 'b'].forEach((k, i) => $('#pm-' + k).setAttribute('tableValues', `${ch(T.fg, i)} ${ch(T.bg, i)}`))
 }
 function bookCSS() {
     const T0 = THEMES[S.theme], day = isDay(S.theme)
@@ -1365,7 +1375,7 @@ function applyRenderer() {
     if (!view?.renderer) return
     const r = view.renderer
     if (isFXL) {
-        partStyle.textContent = `foliate-view::part(filter) { filter: ${fxlFilter()} }`
+        partStyle.textContent = `foliate-view::part(filter) { filter: ${fxlFilter()} }`; wrapFilter()
         applyZoom()
     } else {
         partStyle.textContent = ''
@@ -1415,6 +1425,7 @@ function renderAa() {
             <div class="switch ${S.eink ? 'on' : ''}" data-sw="eink"><div class="grow">محاكاة شاشة الحبر<small>16 درجة رمادي فقط كلوح الحبر الحقيقي، مع انتشار خفيف للحبر حول الحروف. تعمل في الأنماط الرمادية: ورق الحبر، حبر فحمي، أسود، حبر الليل.</small></div><i></i></div>
             <div class="switch ${S.front ? 'on' : ''}" data-sw="front"><div class="grow">الإضاءة الأمامية<small>ضوء ناعم يسقط من أسفل الشاشة على الورق كما في القارئات ذات الإضاءة الأمامية.</small></div><i></i></div>
             <div class="cols2"><div>${seg('grain', [[0, 'بلا'], [1, 'خفيف'], [2, 'متوسط'], [3, 'واضح']], 'ملمس الورق')}
+            ${seg('turnFx', [['wipe', 'تقليب بالحبر'], ['none', 'فوري']], 'تقليب الصفحة', 'بالحبر: تُرسم الصفحة الجديدة من الأعلى للأسفل في خمس الثانية كشاشات الحبر الحديثة.')}
             ${seg('flash', [[0, 'بلا'], [1, 'كل صفحة'], [3, 'كل 3'], [6, 'كل 6'], [10, 'كل 10']], 'وميض التحديث', 'يقلد وميض شاشة الحبر. اتركه "بلا" ليلا.')}</div>
             <div>${A ? seg('vol', [[true, 'مفعّلة'], [false, 'معطلة']], 'أزرار الصوت لتقليب الصفحات') : ''}</div></div>`
     } else if (tab === 'text') {
