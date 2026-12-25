@@ -4,7 +4,7 @@ import { Overlayer } from './foliate/overlayer.js'
 const $ = s => document.querySelector(s)
 const A = window.Android || null          // native bridge (absent in a desktop browser)
 const ROOT = new URL('./', location.href).href
-const VERSION = '1.4.0'
+const VERSION = '1.5.1'
 
 // ---------- storage ----------
 const LS = {
@@ -13,8 +13,9 @@ const LS = {
 }
 const DEFAULTS = { theme: 'paper', font: 'book', size: 110, lh: 1.7, gap: 'm', justify: true, bold: 0, cols: 'two',
     grain: 1, flash: 0, contrast: 1.15, gray: true, vol: true, autoScan: true, openLast: false, light: null, rotLock: false,
-    align: 'justify', side: 6, vmar: 40, indent: 'book', pspace: 'book', flow: 'paginated', day: 'paper', night: 'inknight', warm: 0, warmN: 30, dim: 0, tcon: 100, eink: true, front: true, turnFx: 'wipe', autoLight: false, autoNight: false, nightFrom: 20, nightTo: 6, zoomMode: 'fit-page', spread: 'auto' }
+    align: 'justify', side: 6, vmar: 40, indent: 'book', pspace: 'book', flow: 'paginated', day: 'paper', night: 'inknight', warm: 0, warmN: 30, dim: 0, tcon: 100, eink: true, front: true, turnFx: 'wipe', trFrom: 'auto', trTo: 'ar', trEngine: 'auto', lookSaved: null, autoLight: false, autoNight: false, nightFrom: 20, nightTo: 6, zoomMode: 'fit-page', spread: 'auto' }
 const S = { ...DEFAULTS, ...LS.get('settings', {}) }
+if (S.day === 'color' && S.theme !== 'color') S.day = 'paper'
 if (S.justify === false && !LS.get('settings', {}).align) S.align = 'start'
 let books = LS.get('books', [])
 let folders = LS.get('folders', [])
@@ -25,6 +26,7 @@ const saveSoon = () => { clearTimeout(saveT); saveT = setTimeout(saveBooks, 800)
 
 // calibrated: day text 11-13:1, night 6-9:1 (WCAG ratio), secondary text 3-4.6:1; night text never pure white (no halation)
 const THEMES = {
+    color:    { bg: '#ffffff', fg: '#1d1d1f', mut: '#6e6e73', hl: '#000000', sel: 'rgba(26,100,200,.25)', name: 'نهاري ملون', day: true },
     paper:    { bg: '#e5e3dc', fg: '#1d1c1a', mut: '#656461', hl: '#040303', sel: 'rgba(4,3,3,.28)', name: 'ورق الحبر', day: true },
     sepia:    { bg: '#e7dbc1', fg: '#2f2417', mut: '#6a604e', hl: '#1c1206', sel: 'rgba(28,18,6,.28)', name: 'سيبيا', day: true },
     charcoal: { bg: '#23221f', fg: '#c7c3b8', mut: '#7a7871', hl: '#e4e0d3', sel: 'rgba(228,224,211,.28)', name: 'حبر فحمي' },
@@ -89,14 +91,16 @@ function applyTheme() {
     document.documentElement.dataset.theme = S.theme
     document.documentElement.dataset.dark = isDay(S.theme) ? '0' : '1'
     const op = [0, .10, .18, .28][S.grain] * (isDay(S.theme) ? 1 : .55)
-    $('#grain').style.opacity = op
+    const show = (id, o) => { const el = $(id); el.style.opacity = o; el.style.display = o > 0 ? '' : 'none' }
+    show('#grain', op)
     // frontlight warmth (amber, cuts blue) and extra dimming below the system minimum
-    $('#warmlayer').style.opacity = (warmNow() / 100) * .5
+    show('#warmlayer', (warmNow() / 100) * .5)
     // e-paper simulation: 16 grey levels like an e-ink panel, on the grey modes only
     wrapFilter()
-    $('#frontlight').style.opacity = S.front ? 1 : 0
-    $('#dimlayer').style.opacity = ((S.dim + (S.autoLight ? luxDim : 0)) / 100) * .85
-    setPdfMap()
+    show('#frontlight', S.front ? 1 : 0)
+    show('#dimlayer', ((S.dim + (S.autoLight ? luxDim : 0)) / 100) * .85)
+    pdfLook()
+    $('#btn-color').classList.toggle('on', S.theme === 'color')
     A?.setBg(THEMES[S.theme].bg)
 }
 // ambient light (native light sensor): brightness follows the room, on a log scale like the eye
@@ -110,7 +114,7 @@ function onLux(lux) {
     const b = Math.min(1, Math.max(.03, Math.log10(lux + 1) / 3.3))
     A?.setBrightness(b)
     const extra = lux < 2 ? 25 : lux < 8 ? 10 : 0
-    if (extra !== luxDim) { luxDim = extra; $('#dimlayer').style.opacity = ((S.dim + luxDim) / 100) * .85 }
+    if (extra !== luxDim) { luxDim = extra; const o = ((S.dim + luxDim) / 100) * .85; $('#dimlayer').style.opacity = o; $('#dimlayer').style.display = o > 0 ? '' : 'none' }
 }
 // automatic night: switches once when the clock crosses the start or end hour, so a manual change sticks until then
 let autoWas = null
@@ -626,7 +630,21 @@ $('#file-input').addEventListener('change', e => {
     addFiles(list)
     e.target.value = ''
 })
+// plain colourful day mode: real colours, white page, no e-paper effects; one tap restores the ink look
+const LOOK = ['theme', 'day', 'night', 'gray', 'eink', 'grain', 'warm', 'warmN', 'dim', 'front', 'flash', 'turnFx', 'autoNight']
+function toggleColor() {
+    if (S.theme === 'color') { Object.assign(S, S.lookSaved || { theme: 'paper' }); S.lookSaved = null; if (S.theme === 'color') S.theme = 'paper' }
+    else {
+        S.lookSaved = Object.fromEntries(LOOK.map(k => [k, S[k]]))
+        Object.assign(S, { theme: 'color', gray: false, eink: false, grain: 0, warm: 0, warmN: 0, dim: 0, front: false, flash: 0, turnFx: 'none', autoNight: false })
+    }
+    saveSettings(); applyTheme(); applyRenderer(); renderLib()
+    if (!$('#sh-aa').classList.contains('hidden')) renderAa()
+    toast(S.theme === 'color' ? 'الوضع النهاري الملون' : 'عاد نمط الحبر: ' + THEMES[S.theme].name)
+}
+$('#btn-color').onclick = toggleColor
 function toggleDayNight() {
+    if (S.theme === 'color') { toggleColor(); if (!isDay(S.theme)) return }
     if (isDay(S.theme)) { S.day = S.theme; S.theme = S.night } else { S.night = S.theme; S.theme = S.day }
     saveSettings(); applyTheme(); applyRenderer()
     if (!$('#sh-aa').classList.contains('hidden')) renderAa()
@@ -797,7 +815,7 @@ async function openBook(b) {
 function closeView() {
     if (!view) return
     try { view.close(); view.book?.destroy?.() } catch {}
-    view.remove(); view = null; lastLoc = null; selCtx = null; wrapFilter()
+    view.remove(); view = null; lastLoc = null; selCtx = null; wrapFilter(); setTr('off', true)
 }
 function closeReader() {
     saveBooks()
@@ -905,7 +923,7 @@ function step(forward) {
         }
         edge = forward ? 'top' : 'bottom'
     }
-    flashTick(); inkWipe()
+    flashTick(); inkWipe(); globalThis.__pdfDir = forward === rtl ? -1 : 1
     return forward ? view.next() : view.prev()
 }
 // e-ink style page change: the old page is blanked, then the new one is drawn top to bottom in a few coarse steps
@@ -932,6 +950,7 @@ document.addEventListener('keydown', onKey)
 function onRelocate(e) {
     const d = e.detail
     lastLoc = d
+    if (trMode !== 'off') trSoon()
     cur.frac = d.fraction ?? cur.frac
     cur.loc = d.cfi
     if (isFXL) { cur.page = (view.renderer.index ?? 0) + 1; cur.total = view.book.sections.length; fxlAfterTurn() }
@@ -1210,17 +1229,28 @@ async function pdfPageText(page, nq) {
 // display settings
 function fxlFilter() {
     const g = S.gray ? 'grayscale(1) ' : '', c = `contrast(${S.contrast})`
-    if (cur?.fmt === 'CBZ') return isDay(S.theme) ? `${g}${c}` : `${g}${c} brightness(.62)`
-    return `${g}${c}`
+    if (cur?.fmt === 'CBZ') return S.theme === 'color' ? 'none' : isDay(S.theme) ? `${g}${c}` : `${g}${c} brightness(.62)`
+    return 'none'
 }
-// page colour mapping and the e-paper grey levels act on the whole page area (a url() filter cannot reach into the viewer's shadow parts)
-function wrapFilter() {
-    $('#view-wrap').style.filter = [S.eink && GRAY.has(S.theme) ? 'url(#eink)' : '', view && isFXL && cur?.fmt !== 'CBZ' ? 'url(#pdfmap)' : ''].filter(Boolean).join(' ')
-}
-// the page is remapped exactly: black ink becomes the theme's text colour and white paper its background
-function setPdfMap() {
-    const T = THEMES[S.theme], ch = (h, i) => (parseInt(h.slice(1 + i * 2, 3 + i * 2), 16) / 255).toFixed(3)
-    ;['r', 'g', 'b'].forEach((k, i) => $('#pm-' + k).setAttribute('tableValues', `${ch(T.fg, i)} ${ch(T.bg, i)}`))
+function wrapFilter() { $('#view-wrap').style.filter = '' }
+// PDF pages are recoloured once when painted (see foliate/pdf.js), not filtered live: black ink becomes the
+// theme's text colour and white paper its background, with contrast and e-paper grey levels baked in
+function pdfLook() {
+    const T = THEMES[S.theme], q = S.eink && GRAY.has(S.theme)
+    const key = S.theme === 'color' ? '' : `${S.theme}|${S.gray}|${S.contrast}|${q}`
+    const prev = globalThis.__pdfLook?.key || ''
+    if (key === prev) return
+    if (!key) globalThis.__pdfLook = null
+    else {
+        const ch = (h, i) => parseInt(h.slice(1 + i * 2, 3 + i * 2), 16), L = { key, gray: S.gray, r: new Uint8ClampedArray(256), g: new Uint8ClampedArray(256), b: new Uint8ClampedArray(256) }
+        for (let v = 0; v < 256; v++) {
+            let x = Math.min(1, Math.max(0, (v / 255 - .5) * S.contrast + .5))
+            if (q) x = Math.round(x * 15) / 15
+            ;['r', 'g', 'b'].forEach((k, i) => { L[k][v] = ch(T.fg, i) + (ch(T.bg, i) - ch(T.fg, i)) * x })
+        }
+        globalThis.__pdfLook = L
+    }
+    if (view && isFXL && cur?.fmt !== 'CBZ') { const r = view.renderer; r.setAttribute('zoom', r.getAttribute('zoom') || 'fit-page') }
 }
 function bookCSS() {
     const T0 = THEMES[S.theme], day = isDay(S.theme)
@@ -1229,14 +1259,14 @@ function bookCSS() {
     const faces = fam ? `@font-face{font-family:'Amiri';src:url(${ROOT}fonts/Amiri-Regular.ttf)}@font-face{font-family:'Amiri';font-weight:700;src:url(${ROOT}fonts/Amiri-Bold.ttf)}
         @font-face{font-family:'Naskh';src:url(${ROOT}fonts/NotoNaskhArabic-Regular.ttf)}@font-face{font-family:'Naskh';font-weight:700;src:url(${ROOT}fonts/NotoNaskhArabic-Bold.ttf)}` : ''
     const stroke = [0, .25, .45, .7][S.bold]
-    const img = day ? 'grayscale(1) contrast(1.05)' : 'grayscale(1) brightness(.72)'
+    const img = S.theme === 'color' ? 'none' : day ? 'grayscale(1) contrast(1.05)' : 'grayscale(1) brightness(.72)'
     const indent = { none: 'text-indent: 0 !important;', indent: 'text-indent: 1.6em !important;' }[S.indent] || ''
     const space = { 0: 'margin-block: 0 !important;', s: 'margin-block: 0 .5em !important;', l: 'margin-block: 0 1.1em !important;' }[S.pspace] || ''
     return `@namespace epub "http://www.idpf.org/2007/ops";
     ${faces}
     html { color-scheme: ${day ? 'light' : 'dark'}; background: ${T.bg} !important; color: ${T.fg} !important; font-size: ${S.size}% !important }
     body { background: transparent !important; color: ${T.fg} !important; line-height: ${S.lh} !important; ${stroke ? `-webkit-text-stroke: ${stroke}px ${T.fg};` : ''}
-        -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; ${S.eink ? `text-shadow: 0 0 .4px ${T.fg};` : ''} }
+        -webkit-font-smoothing: antialiased; }
     body * { color: inherit !important; background-color: transparent !important; border-color: ${T.mut} !important }
     p, li, blockquote, dd, div, span { line-height: inherit !important }
     ${fam ? `body, body *:not(code):not(pre) { font-family: ${fam} !important }` : ''}
@@ -1419,7 +1449,7 @@ function renderAa() {
             <div class="switch ${S.autoNight ? 'on' : ''}" data-sw="autoNight"><div class="grow">الوضع الليلي التلقائي<small>ينتقل إلى نمطك الليلي (${THEMES[S.night]?.name || ''}) ويعود للنهاري في الوقت الذي تحدده.</small></div><i></i></div>
             <div class="row" style="padding:10px 0"><span class="mut">من</span>${hsel('nightFrom', S.nightFrom)}<span class="mut">إلى</span>${hsel('nightTo', S.nightTo)}</div></div></div>`
     } else if (tab === 'look') {
-        html = `<div class="setting"><label>أنماط النهار</label><div class="seg themes" data-key="theme">${Object.entries(THEMES).filter(([, t]) => t.day).map(themeBtn).join('')}</div></div>
+        html = `<div class="setting"><label>أنماط النهار</label><div class="seg themes" data-key="theme">${Object.entries(THEMES).filter(([k, t]) => t.day && k !== 'color').map(themeBtn).join('')}</div></div>
             <div class="setting"><label>أنماط الليل</label><div class="seg themes" data-key="theme">${Object.entries(THEMES).filter(([, t]) => !t.day).map(themeBtn).join('')}</div>
             <small>للقراءة في الظلام: "حبر الليل" تباين منخفض ورمادي دافئ مثل قارئ الحبر ليلا، و"كهرماني" بلا ضوء أزرق تقريبا. زر القمر يبدّل بين آخر نمط نهاري وآخر نمط ليلي.</small></div>
             <div class="switch ${S.eink ? 'on' : ''}" data-sw="eink"><div class="grow">محاكاة شاشة الحبر<small>16 درجة رمادي فقط كلوح الحبر الحقيقي، مع انتشار خفيف للحبر حول الحروف. تعمل في الأنماط الرمادية: ورق الحبر، حبر فحمي، أسود، حبر الليل.</small></div><i></i></div>
@@ -1492,7 +1522,7 @@ $('#aa-body').addEventListener('click', e => {
     v = v === 'true' ? true : v === 'false' ? false : isNaN(+v) ? v : +v
     if (key === 'pdir') { if (rtl === (v === 'rtl')) return; cur.dir = v; saveBooks(); return reopenCurrent() }
     if (key === 'spread') { if (S.spread === v) return; S.spread = v; saveSettings(); return reopenCurrent() }
-    if (key === 'theme') S[isDay(v) ? 'day' : 'night'] = v
+    if (key === 'theme') { if (S.lookSaved) { Object.assign(S, S.lookSaved); S.lookSaved = null } S[isDay(v) ? 'day' : 'night'] = v }
     S[key] = v
     settingsChanged()
 })
@@ -1519,6 +1549,138 @@ function settingsChanged() {
 Object.defineProperty(S, 'pdir', { get: () => rtl ? 'rtl' : 'ltr', enumerable: false })
 
 // ---------- native callbacks ----------
+// ---------- translation (on-device, Google ML Kit through the native bridge) ----------
+// split: original and translation side by side (landscape) or stacked (portrait); replace: the translation takes the page
+const TR_LANGS = [['ar', 'العربية'], ['en', 'الإنجليزية'], ['fr', 'الفرنسية'], ['de', 'الألمانية'], ['es', 'الإسبانية'], ['it', 'الإيطالية'],
+    ['tr', 'التركية'], ['ru', 'الروسية'], ['fa', 'الفارسية'], ['ur', 'الأردية'], ['id', 'الإندونيسية'], ['ms', 'الملايوية'], ['zh', 'الصينية'], ['ja', 'اليابانية']]
+const RTL_LANGS = new Set(['ar', 'fa', 'ur', 'he'])
+let trMode = 'off', trTok = 0, trT = 0, trN = 0, trUsed = ''
+const trCache = new Map(), trWait = new Map()
+const langName = c => TR_LANGS.find(l => l[0] === c)?.[1] || c
+function guessLang(t) {
+    const n = re => (t.match(re) || []).length
+    const c = { ar: n(/[\u0600-\u06ff]/g), ru: n(/[\u0400-\u04ff]/g), zh: n(/[\u4e00-\u9fff]/g), ja: n(/[\u3040-\u30ff]/g), en: n(/[a-z]/gi) }
+    if (c.ja > 20) return 'ja'
+    const [lang, count] = Object.entries(c).sort((a, b) => b[1] - a[1])[0]
+    return count ? lang : 'en'
+}
+function machine(text, from, to) {
+    return new Promise((res, rej) => {
+        if (!A?.translate) return rej(new Error('الترجمة تعمل داخل التطبيق على الجهاز'))
+        const id = 't' + (++trN); trWait.set(id, { res, rej }); A.translate(id, text, from, to, S.trEngine)
+    })
+}
+// long paragraphs go in pieces of whole sentences
+const pieces = p => p.length <= 1200 ? [p] : p.match(/[^.!?؟\n]+[.!?؟]*\s*/g).reduce((a, x) => { (a.length && (a[a.length - 1] + x).length <= 1200) ? a[a.length - 1] += x : a.push(x); return a }, [])
+async function pdfParas(i) {
+    const pdf = view?.book?.pdf; if (!pdf || i < 0 || i >= pdf.numPages) return []
+    const tc = await (await pdf.getPage(i + 1)).getTextContent()
+    const lines = []; let line = ''
+    for (const it of tc.items) { if (it.str) line += it.str; if (it.hasEOL) { lines.push(line.trim()); line = '' } }
+    if (line.trim()) lines.push(line.trim())
+    const out = []; let p = ''
+    for (const l of lines) {
+        if (!l) { if (p) out.push(p); p = ''; continue }
+        p = p ? (p.endsWith('-') ? p.slice(0, -1) + l : p + ' ' + l) : l
+        if (/[.!?؟:»"”]$/.test(l) && p.length > 80) { out.push(p); p = '' }
+    }
+    if (p) out.push(p)
+    return out
+}
+function rangeParas(r) {
+    if (!r?.cloneContents) return []
+    const frag = r.cloneContents(), out = []
+    frag.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,dd,dt,td,figcaption').forEach(b => {
+        if (b.querySelector('p,li,blockquote')) return
+        const t = b.textContent.replace(/\s+/g, ' ').trim(); if (t) out.push(t)
+    })
+    if (!out.length) { const t = frag.textContent.replace(/\s+/g, ' ').trim(); if (t) out.push(t) }
+    return out
+}
+const trKey = (loc, from, to) => `${cur?.id}|${loc}|${from}|${to}`
+async function translateParas(paras, to0, onPara) {
+    const from = S.trFrom === 'auto' ? guessLang(paras.join(' ').slice(0, 3000)) : S.trFrom
+    // a book already in the target language goes to English (or Arabic for an English book)
+    const to = from === to0 ? (from === 'ar' ? 'en' : 'ar') : to0
+    const out = []
+    for (const p of paras) {
+        let t = ''
+        for (const x of pieces(p)) t += (t ? ' ' : '') + await machine(x, from, to)
+        out.push(t); onPara?.(t, out.length, to)
+    }
+    return { from, to, out, via: trUsed }
+}
+function trRender(html) { $('#tr-body').innerHTML = html }
+async function refreshTr() {
+    if (trMode === 'off' || !view) return
+    const tok = ++trTok, to = S.trTo
+    $('#tr-body').dir = RTL_LANGS.has(to) ? 'rtl' : 'ltr'
+    $('#tr-body').style.setProperty('--trsize', Math.round(19 * S.size / 100) + 'px')
+    const idx = isFXL ? (view.renderer.index ?? 0) : -1
+    if (isFXL && cur.fmt === 'CBZ') return trRender('<p class="tr-wait">هذا الكتاب صور فقط، لا نص فيه للترجمة.</p>')
+    const loc = isFXL ? 'p' + idx : lastLoc?.cfi
+    const key = trKey(loc, S.trFrom, to), hit = trCache.get(key)
+    if (hit) { show(hit); ahead(); return }
+    const paras = isFXL ? await pdfParas(idx) : rangeParas(lastLoc?.range)
+    if (tok !== trTok) return
+    if (!paras.length) { $('#tr-state').textContent = ''; return trRender('<p class="tr-wait">لا نص في هذه الصفحة. إن كان الكتاب مصورا (صور صفحات بلا نص) فلا يمكن ترجمته.</p>') }
+    $('#tr-state').textContent = 'جار الترجمة'
+    trRender('<p class="tr-wait">جار الترجمة</p>')
+    const slow = setTimeout(() => { if (tok === trTok && !$('#tr-body p:not(.tr-wait)')) trRender('<p class="tr-wait">جار تجهيز حزمة اللغة. أول مرة لكل لغة تُنزَّل حزمة نحو 30 ميغا وتحتاج إنترنت، ثم تعمل الترجمة بلا إنترنت.</p>') }, 2500)
+    try {
+        const shown = []
+        const r = await translateParas(paras, to, (t, i, to2) => { $('#tr-body').dir = RTL_LANGS.has(to2) ? 'rtl' : 'ltr'; if (tok !== trTok) throw 0; shown.push(t); trRender(shown.map(x => `<p>${esc(x)}</p>`).join('') + (shown.length < paras.length ? '<p class="tr-wait">…</p>' : '')) })
+        trCache.set(key, r); while (trCache.size > 80) trCache.delete(trCache.keys().next().value)
+        if (tok === trTok) { show(r); ahead() }
+    } catch (e) {
+        if (e === 0 || tok !== trTok) return
+        $('#tr-state').textContent = ''
+        trRender(`<p class="tr-wait">تعذرت الترجمة: ${esc(e?.message || e)}</p>`)
+    } finally { clearTimeout(slow) }
+    function show(r) { $('#tr-body').dir = RTL_LANGS.has(r.to) ? 'rtl' : 'ltr'; $('#tr-state').textContent = `${langName(r.from)} ← ${langName(r.to)}${r.via === 'net' ? '، عبر الإنترنت' : r.via === 'device' ? '، على الجهاز' : ''}`; trRender(r.out.map(x => `<p>${esc(x)}</p>`).join('')) }
+    // the next PDF page is translated in the background so the turn shows it at once
+    function ahead() {
+        if (!isFXL) return
+        const n = idx + 1, k = trKey('p' + n, S.trFrom, to)
+        if (trCache.has(k)) return
+        pdfParas(n).then(p => p.length && tok === trTok ? translateParas(p, to) : null).then(r => { if (r) trCache.set(k, r) }).catch(() => {})
+    }
+}
+function trSoon() { clearTimeout(trT); trT = setTimeout(refreshTr, 180) }
+function setTr(m, quiet) {
+    trMode = m; trTok++
+    $('#reader').classList.toggle('tr-split', m === 'split'); $('#reader').classList.toggle('tr-replace', m === 'replace')
+    $('#trpane').classList.toggle('hidden', m === 'off'); $('#r-tr').classList.toggle('on', m !== 'off')
+    if (m === 'off') { trRender(''); for (const w of trWait.values()) w.rej(0); trWait.clear(); return }
+    if (!quiet) refreshTr()
+}
+function trSheet() {
+    const opts = (sel, auto) => (auto ? `<option value="auto" ${sel === 'auto' ? 'selected' : ''}>تلقائي</option>` : '') + TR_LANGS.map(([c, n]) => `<option value="${c}" ${c === sel ? 'selected' : ''}>${n}</option>`).join('')
+    const mb = (m, t, d) => `<button class="${trMode === m ? 'solid' : ''}" data-trm="${m}" style="text-align:start;display:block;width:100%;margin-bottom:6px"><b>${t}</b><br><small>${d}</small></button>`
+    modal(`<h3>ترجمة الكتاب</h3>
+        ${mb('split', 'نصفان: الأصل والترجمة', 'الشاشة تنقسم نصفين، جنبا إلى جنب بالعرض وفوق وتحت بالطول')}
+        ${mb('replace', 'ترجمة الصفحة', 'الترجمة تأخذ مكان الصفحة، وتقلب كالمعتاد بالنقر على الأطراف')}
+        ${mb('off', 'بلا ترجمة', 'عرض الكتاب الأصلي فقط')}
+        <div class="row" style="gap:10px;margin-top:8px"><label class="grow">من<br><select id="tr-from">${opts(S.trFrom, true)}</select></label><label class="grow">إلى<br><select id="tr-to">${opts(S.trTo)}</select></label></div>
+        <div class="setting" style="margin-top:10px"><label>طريقة الترجمة</label><div class="seg" id="tr-eng">${[['auto', 'الإنترنت أولا'], ['device', 'على الجهاز فقط']].map(([v, t]) => `<button data-eng="${v}" class="${S.trEngine === v ? 'on' : ''}">${t}</button>`).join('')}</div>
+        <small>الإنترنت أولا: إذا كان التاب متصلا تُرسل فقرات الصفحة إلى ترجمة Google فتكون أدق، وإن لم يكن متصلا أو تعذر الاتصال يترجم من الحزمة المحمّلة على الجهاز. على الجهاز فقط: لا يخرج نص الكتاب من التاب.</small></div>
+        <p class="mut" style="font-size:13px">حزمة الجهاز: أول مرة لكل لغة تُنزَّل نحو 30 ميغا، ثم تعمل بلا إنترنت. الكتب المصورة بلا نص لا تُترجم.</p>
+        <div class="acts"><button onclick="document.getElementById('modal').classList.add('hidden')">إغلاق</button></div>`, box => {
+        box.querySelectorAll('[data-trm]').forEach(b => b.onclick = () => { closeModal(); setTr(b.dataset.trm) })
+        const ch = () => { S.trFrom = $('#tr-from').value; S.trTo = $('#tr-to').value; saveSettings(); if (trMode !== 'off') refreshTr() }
+        $('#tr-from').onchange = ch; $('#tr-to').onchange = ch
+        box.querySelectorAll('[data-eng]').forEach(b => b.onclick = () => { S.trEngine = b.dataset.eng; saveSettings(); box.querySelectorAll('[data-eng]').forEach(x => x.classList.toggle('on', x === b)); trCache.clear(); if (trMode !== 'off') refreshTr() })
+    })
+}
+$('#r-tr').onclick = () => { hideChrome(); trSheet() }
+$('#tr-set').onclick = trSheet
+$('#tr-x').onclick = () => setTr('off')
+// in "replace" mode the translation covers the page: taps on its sides turn pages, the middle shows the bars
+$('#trpane').addEventListener('click', e => {
+    if (trMode !== 'replace' || getSelection().toString() || e.target.closest('#tr-head')) return
+    const x = e.clientX / innerWidth
+    if (x < .3) turn('left'); else if (x > .7) turn('right'); else toggleChrome()
+})
 window.app = {
     onPicked(list) { addFiles(list || []) },
     onFolder(uri) {
@@ -1566,6 +1728,7 @@ window.app = {
     },
     pause() { saveBooks() },
     lux(v) { onLux(+v) },
+    onTranslated(id, ok, text, engine) { const w = trWait.get(id); if (!w) return; trWait.delete(id); if (ok) trUsed = engine || ''; ok ? w.res(text) : w.rej(new Error(text)) },
 }
 window.addEventListener('pagehide', saveBooks)
 window.addEventListener('error', e => console.error(e.error || e.message))

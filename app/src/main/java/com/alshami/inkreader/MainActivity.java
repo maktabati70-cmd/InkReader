@@ -13,6 +13,9 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
@@ -35,6 +38,11 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
 
+import com.google.mlkit.common.model.DownloadConditions;
+import com.google.mlkit.nl.translate.TranslateLanguage;
+import com.google.mlkit.nl.translate.Translation;
+import com.google.mlkit.nl.translate.Translator;
+import com.google.mlkit.nl.translate.TranslatorOptions;
 import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewAssetLoader;
 import androidx.webkit.WebViewFeature;
@@ -66,6 +74,7 @@ public class MainActivity extends Activity {
     private WebView web;
     private WebViewAssetLoader loader;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final ExecutorService net = Executors.newFixedThreadPool(2);
     private volatile String pending;
     private volatile boolean jsReady, reading, volKeys;
     private volatile String pendingSave;
@@ -237,6 +246,58 @@ public class MainActivity extends Activity {
         File d = new File(getFilesDir(), "imported");
         if (!d.exists()) d.mkdirs();
         return d;
+    }
+
+    // ---------- translation ----------
+    private final java.util.HashMap<String, Translator> translators = new java.util.HashMap<>();
+
+    private void trDone(String id, boolean ok, String text) { trDone(id, ok, text, "device"); }
+
+    private void trDone(String id, boolean ok, String text, String engine) {
+        callJs("onTranslated", JSONObject.quote(id) + "," + ok + "," + JSONObject.quote(text == null ? "" : text) + "," + JSONObject.quote(engine));
+    }
+
+    private boolean online() {
+        ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        if (cm == null) return false;
+        Network n = cm.getActiveNetwork();
+        NetworkCapabilities c = n == null ? null : cm.getNetworkCapabilities(n);
+        return c != null && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    }
+
+    // online: Google Translate's public web endpoint (more accurate, no key). Any failure falls back to the on-device model.
+    private String translateOnline(String text, String from, String to) throws Exception {
+        String sl = "auto".equals(from) ? "auto" : ("zh".equals(from) ? "zh-CN" : from), tl = "zh".equals(to) ? "zh-CN" : to;
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
+                "https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=" + sl + "&tl=" + tl).openConnection();
+        c.setConnectTimeout(5000); c.setReadTimeout(9000); c.setDoOutput(true); c.setRequestMethod("POST");
+        c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8");
+        try (OutputStream o = c.getOutputStream()) { o.write(("q=" + java.net.URLEncoder.encode(text, "UTF-8")).getBytes(StandardCharsets.UTF_8)); }
+        if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        try (InputStream in = c.getInputStream()) { byte[] buf = new byte[8192]; int r; while ((r = in.read(buf)) > 0) bo.write(buf, 0, r); }
+        JSONArray parts = new JSONArray(new String(bo.toByteArray(), StandardCharsets.UTF_8)).getJSONArray(0);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.length(); i++) { JSONArray p = parts.optJSONArray(i); if (p != null && !p.isNull(0)) sb.append(p.getString(0)); }
+        if (sb.length() == 0) throw new IOException("empty");
+        return sb.toString();
+    }
+
+    private void translateNow(String id, String text, String from, String to) {
+        String src = TranslateLanguage.fromLanguageTag(from), dst = TranslateLanguage.fromLanguageTag(to);
+        if (src == null || dst == null) { trDone(id, false, "هذه اللغة غير مدعومة في الترجمة"); return; }
+        String key = src + ">" + dst;
+        Translator tr = translators.get(key);
+        if (tr == null) {
+            tr = Translation.getClient(new TranslatorOptions.Builder().setSourceLanguage(src).setTargetLanguage(dst).build());
+            translators.put(key, tr);
+        }
+        final Translator t = tr;
+        t.downloadModelIfNeeded(new DownloadConditions.Builder().build())
+                .addOnSuccessListener(v -> t.translate(text)
+                        .addOnSuccessListener(r -> trDone(id, true, r))
+                        .addOnFailureListener(e -> trDone(id, false, String.valueOf(e.getMessage()))))
+                .addOnFailureListener(e -> trDone(id, false, "تعذر تنزيل حزمة اللغة، تأكد من الإنترنت لأول مرة: " + e.getMessage()));
     }
 
     // ---------- JS calls ----------
@@ -545,7 +606,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         setLux(false);
+        for (Translator t : translators.values()) t.close();
         io.shutdownNow();
+        net.shutdownNow();
         web.destroy();
         super.onDestroy();
     }
@@ -727,6 +790,16 @@ public class MainActivity extends Activity {
         public int battery() {
             BatteryManager bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
             return bm == null ? -1 : bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        }
+
+        @JavascriptInterface
+        public void translate(String id, String text, String from, String to, String engine) {
+            if (!"device".equals(engine) && online()) {
+                net.execute(() -> {
+                    try { trDone(id, true, translateOnline(text, from, to), "net"); }
+                    catch (Exception e) { runOnUiThread(() -> translateNow(id, text, from, to)); }
+                });
+            } else runOnUiThread(() -> translateNow(id, text, from, to));
         }
 
         @JavascriptInterface

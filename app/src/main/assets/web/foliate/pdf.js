@@ -12,7 +12,39 @@ const textLayerBuilderCSS = await fetchText(pdfjsPath('text_layer_builder.css'))
 // https://raw.githubusercontent.com/mozilla/pdf.js/refs/tags/v5.5.207/web/annotation_layer_builder.css
 const annotationLayerBuilderCSS = await fetchText(pdfjsPath('annotation_layer_builder.css'))
 
-const render = async (page, doc, zoom) => {
+// Page images are painted once, recoloured once (theme LUT from the app: ink -> theme text, paper -> theme
+// background, contrast and e-paper grey levels baked in) and the neighbours are painted ahead, so a page turn
+// only swaps a ready canvas. Nothing is filtered live on screen.
+const caches = new WeakMap()
+const lookKey = () => globalThis.__pdfLook?.key || ''
+function recolor(ctx, w, h, L) {
+    const img = ctx.getImageData(0, 0, w, h), d = img.data, n = d.length, r = L.r, g = L.g, b = L.b
+    if (L.gray) for (let i = 0; i < n; i += 4) { const y = (d[i] * 54 + d[i + 1] * 183 + d[i + 2] * 19) >> 8; d[i] = r[y]; d[i + 1] = g[y]; d[i + 2] = b[y] }
+    else for (let i = 0; i < n; i += 4) { d[i] = r[d[i]]; d[i + 1] = g[d[i + 1]]; d[i + 2] = b[d[i + 2]] }
+    ctx.putImageData(img, 0, 0)
+}
+async function paint(page, scale) {
+    const viewport = page.getViewport({ scale })
+    const canvas = document.createElement('canvas')
+    canvas.width = viewport.width; canvas.height = viewport.height
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    await page.render({ canvasContext: ctx, viewport }).promise
+    const L = globalThis.__pdfLook
+    if (L) recolor(ctx, canvas.width, canvas.height, L)
+    return canvas
+}
+function canvasFor(pdf, page, scale) {
+    let c = caches.get(pdf); if (!c) caches.set(pdf, c = new Map())
+    const key = `${page.pageNumber}@${scale.toFixed(4)}@${lookKey()}`
+    let p = c.get(key)
+    if (!p) { p = paint(page, scale); c.set(key, p); while (c.size > 3) c.delete(c.keys().next().value) }
+    return { key, p, c }
+}
+function ahead(pdf, n, scale) {
+    if (!pdf || n < 1 || n > pdf.numPages) return
+    pdf.getPage(n).then(pg => canvasFor(pdf, pg, scale).p.catch(() => {})).catch(() => {})
+}
+const render = async (page, doc, zoom, pdf) => {
     if (!doc) return  // the page was closed before this render started
     // every zoom renders again: clear the old text and link layers so they don't pile up
     for (const sel of ['.textLayer', '.annotationLayer']) { const el = doc.querySelector(sel); if (el) el.textContent = '' }
@@ -24,12 +56,14 @@ const render = async (page, doc, zoom) => {
 
     // the canvas must be in the `PDFDocument`'s `ownerDocument`
     // (`globalThis.document` by default); that's where the fonts are loaded
-    const canvas = document.createElement('canvas')
-    canvas.height = viewport.height
-    canvas.width = viewport.width
-    const canvasContext = canvas.getContext('2d')
-    await page.render({ canvasContext, viewport }).promise
+    let canvas
+    if (pdf) { const { key, p, c } = canvasFor(pdf, page, scale); canvas = await p; c.delete(key) }
+    else canvas = await paint(page, scale)
+    if (!doc.defaultView) return  // page left while painting
     { const box = doc.querySelector('#canvas'); box.textContent = ''; box.append(doc.adoptNode(canvas)) }
+    globalThis.__lastPaint = performance.now()
+    const turnDir = globalThis.__pdfDir ?? 1
+    setTimeout(() => { ahead(pdf, page.pageNumber + turnDir, scale); ahead(pdf, page.pageNumber - turnDir, scale) }, 30)
 
     const container = doc.querySelector('.textLayer')
     const textLayer = new pdfjsLib.TextLayer({
@@ -69,7 +103,7 @@ const render = async (page, doc, zoom) => {
         .render({ annotations: await page.getAnnotations() })
 }
 
-const renderPage = async (page, getImageBlob) => {
+const renderPage = async (page, getImageBlob, pdf) => {
     const viewport = page.getViewport({ scale: 1 })
     if (getImageBlob) {
         const canvas = document.createElement('canvas')
@@ -105,7 +139,7 @@ const renderPage = async (page, getImageBlob) => {
         <div class="textLayer"></div>
         <div class="annotationLayer"></div>
     `], { type: 'text/html' }))
-    const onZoom = ({ doc, scale }) => render(page, doc, scale)
+    const onZoom = ({ doc, scale }) => render(page, doc, scale, pdf)
     return { src, onZoom }
 }
 
@@ -155,7 +189,7 @@ export const makePDF = async file => {
         load: async () => {
             const cached = cache.get(i)
             if (cached) return cached
-            const url = await renderPage(await pdf.getPage(i + 1))
+            const url = await renderPage(await pdf.getPage(i + 1), false, pdf)
             cache.set(i, url)
             return url
         },

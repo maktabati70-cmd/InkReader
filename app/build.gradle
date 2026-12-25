@@ -10,8 +10,8 @@ android {
         applicationId 'com.alshami.inkreader'
         minSdk 26
         targetSdk 34
-        versionCode 11
-        versionName '1.4.0'
+        versionCode 13
+        versionName '1.5.1'
     }
 
     signingConfigs {
@@ -39,4 +39,6 @@ android {
 
 dependencies {
     implementation 'androidx.webkit:webkit:1.14.0'
+    // on-device translation (models download once per language, then work offline)
+    implementation 'com.google.mlkit:translate:17.0.3'
 }
